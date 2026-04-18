@@ -9,6 +9,7 @@ import { computed, onMounted } from 'vue'
 import prism from 'highlight.js'
 import 'highlight.js/styles/github.css'
 import MarkdownIt from 'markdown-it'
+import { Loading, Monitor } from '@element-plus/icons-vue'
 
 const props = defineProps({
   message: { type: Object, required: true },

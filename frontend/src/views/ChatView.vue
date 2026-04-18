@@ -6,7 +6,7 @@
 -->
 <script setup>
 import { ref, watch, nextTick, onMounted } from 'vue'
-import { Selection, SemiSelect } from '@element-plus/icons-vue'
+import { Monitor, Loading } from '@element-plus/icons-vue'
 import { useChatStore } from '../stores/chatStore'
 import MessageBubble from '../components/chat/MessageBubble.vue'
 import SessionSidebar from '../components/layout/SessionSidebar.vue'

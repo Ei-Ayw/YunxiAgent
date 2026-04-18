@@ -7,7 +7,7 @@
 -->
 <script setup>
 import { useChatStore } from '../../stores/chatStore'
-import { Plus, ChatLineRound, Delete } from '@element-plus/icons-vue'
+import { Plus, ChatLineRound, Delete, User } from '@element-plus/icons-vue'
 
 const chatStore = useChatStore()
 
