@@ -13,6 +13,7 @@ from backend.core.interfaces.base_llm import BaseLLMProvider
 from backend.core.logger import logger
 from backend.services.memory.memory_manager import MemoryManager
 from backend.services.tool_manager import registry
+from backend.services.skill_manager import skill_manager
 
 
 class AgentOrchestrator:
@@ -50,7 +51,19 @@ class AgentOrchestrator:
         
         while current_turn < max_turns:
             current_turn += 1
-            messages = self.memory.get_messages(session_id)
+            
+            # 获取会话历史
+            history = self.memory.get_messages(session_id)
+            
+            # 5. 组装系统指令 (核心能力 + 动态语法化技能)
+            skill_prompts = skill_manager.get_active_prompts()
+            system_prompt = "你是由云熙开发的强大 Agent 助手。请遵循 ReAct 思路通过工具回答问题。"
+            if skill_prompts:
+                system_prompt += f"\n\n{skill_prompts}"
+            
+            # 将系统指令插入第一条消息
+            messages = [{"role": "system", "content": system_prompt}] + history
+            
             logger.info(f"会话 {session_id[:8]} 第 {current_turn} 轮推理开始...")
 
             assistant_text_accumulator = ""
