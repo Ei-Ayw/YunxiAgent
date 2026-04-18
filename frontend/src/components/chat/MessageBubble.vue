@@ -1,11 +1,5 @@
-<!--
-  组件: MessageBubble.vue
-  
-  功能描述: 支持 Markdown 渲染与工具持久化显示的对话气泡。
-  适配 Phase 4: 白色调 UI 与结果卡片展示。
--->
 <script setup>
-import { computed, onMounted } from 'vue'
+import { computed } from 'vue'
 import prism from 'highlight.js'
 import 'highlight.js/styles/github.css'
 import MarkdownIt from 'markdown-it'
@@ -17,7 +11,6 @@ const props = defineProps({
   status: { type: String, default: '' },
 })
 
-// 初始化 Markdown 解析器
 const md = new MarkdownIt({
   html: true,
   linkify: true,
@@ -28,16 +21,12 @@ const md = new MarkdownIt({
         return prism.highlight(str, { language: lang }).value
       } catch (__) {}
     }
-    return '' // 使用默认转义
+    return ''
   }
 })
 
 const isUser = computed(() => props.message.role === 'user')
 const isTool = computed(() => props.message.role === 'tool')
-
-/**
- * 渲染 Markdown 内容
- */
 const renderedContent = computed(() => {
   if (!props.message.content) return ''
   return md.render(props.message.content)
@@ -45,47 +34,62 @@ const renderedContent = computed(() => {
 </script>
 
 <template>
-  <div class="message-wrapper" :class="{ 'is-user': isUser, 'is-tool-msg': isTool }">
-    <div class="avatar-col" v-if="!isTool">
-      <div class="avatar-box" :class="isUser ? 'user-bg' : 'bot-bg'">
-        <img v-if="isUser" src="../../assets/icons/user.svg" alt="U" />
-        <img v-else src="../../assets/icons/bot.svg" alt="B" />
-      </div>
+  <div class="msg-row" :class="{ 'row-user': isUser, 'row-tool': isTool }">
+
+    <!-- Avatar -->
+    <div v-if="!isTool" class="avatar" :class="isUser ? 'avatar-user' : 'avatar-bot'">
+      <svg v-if="isUser" width="14" height="14" viewBox="0 0 14 14" fill="none">
+        <circle cx="7" cy="5" r="2.5" stroke="currentColor" stroke-width="1.5"/>
+        <path d="M2 12c0-2.76 2.24-5 5-5s5 2.24 5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+      </svg>
+      <svg v-else width="14" height="14" viewBox="0 0 14 14" fill="none">
+        <rect x="2" y="3" width="10" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/>
+        <path d="M5 10v1.5M9 10v1.5M4.5 10.5h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        <circle cx="5" cy="6.5" r="1" fill="currentColor"/>
+        <circle cx="9" cy="6.5" r="1" fill="currentColor"/>
+      </svg>
     </div>
 
-    <div class="content-col">
-      <!-- 正常文本消息 -->
-      <div 
-        v-if="!isTool" 
-        class="bubble" 
-        :class="isUser ? 'user-bubble' : 'bot-bubble'"
-      >
-        <div v-if="status && !message.content" class="status-indicator">
-          <el-icon class="is-loading"><Loading /></el-icon>
+    <!-- Bubble content -->
+    <div class="bubble-col">
+
+      <!-- Normal message -->
+      <div v-if="!isTool" class="bubble" :class="isUser ? 'bubble-user' : 'bubble-bot'">
+        <!-- Status only (no content yet) -->
+        <div v-if="status && !message.content" class="status-row">
+          <svg class="spin-icon" width="14" height="14" viewBox="0 0 14 14">
+            <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.8"
+              stroke-dasharray="22" stroke-dashoffset="8" stroke-linecap="round" fill="none"/>
+          </svg>
           <span>{{ status }}</span>
         </div>
-        
-        <div 
-          v-else 
-          class="markdown-body" 
-          v-html="renderedContent"
-        ></div>
 
-        <div v-if="status && message.content" class="status-mini">
-          <el-icon class="is-loading"><Loading /></el-icon>
+        <!-- Markdown content -->
+        <div v-else class="markdown-body" v-html="renderedContent"></div>
+
+        <!-- Status footer after content -->
+        <div v-if="status && message.content" class="status-footer">
+          <svg class="spin-icon" width="12" height="12" viewBox="0 0 12 12">
+            <circle cx="6" cy="6" r="4" stroke="currentColor" stroke-width="1.6"
+              stroke-dasharray="18" stroke-dashoffset="6" stroke-linecap="round" fill="none"/>
+          </svg>
           {{ status }}
         </div>
-        
-        <span v-if="isTyping" class="cursor">|</span>
+
+        <!-- Typing cursor -->
+        <span v-if="isTyping && !status" class="cursor"></span>
       </div>
 
-      <!-- 工具执行结果卡片 (Tool Persistent View) -->
-      <div v-else class="tool-result-card">
-        <div class="card-header">
-          <el-icon><Monitor /></el-icon>
-          <span>工具执行结果 (ID: {{ message.tool_call_id?.slice(0,8) }})</span>
+      <!-- Tool result card -->
+      <div v-else class="tool-card">
+        <div class="tool-header">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+            <rect x="1" y="1" width="10" height="10" rx="2" stroke="currentColor" stroke-width="1.4"/>
+            <path d="M4 6h4M4 4h2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+          </svg>
+          工具结果 · {{ message.tool_call_id?.slice(0, 8) }}
         </div>
-        <div class="card-body">
+        <div class="tool-body">
           <pre><code>{{ message.content }}</code></pre>
         </div>
       </div>
@@ -94,127 +98,168 @@ const renderedContent = computed(() => {
 </template>
 
 <style scoped>
-.message-wrapper {
+.msg-row {
   display: flex;
   gap: 12px;
-  margin-bottom: 24px;
+  margin-bottom: 20px;
+  align-items: flex-start;
 }
 
-.is-user {
+.row-user {
   flex-direction: row-reverse;
 }
 
-.is-tool-msg {
-  padding-left: 52px; /* 与机器人对齐 */
+.row-tool {
+  padding-left: 46px;
 }
 
-.avatar-col {
-  flex-shrink: 0;
-}
-
-.avatar-box {
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
+/* Avatar */
+.avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: var(--shadow-soft);
+  flex-shrink: 0;
+  margin-top: 2px;
 }
 
-.avatar-box img {
-  width: 24px;
-  height: 24px;
+.avatar-user {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
 }
 
-.user-bg { background-color: #f0f2f5; }
-.bot-bg { background: linear-gradient(135deg, #409eff 0%, #a777e3 100%); }
+.avatar-bot {
+  background: var(--text-primary);
+  color: #ffffff;
+}
 
-.content-col {
-  max-width: 85%;
+/* Bubble column */
+.bubble-col {
+  max-width: 82%;
 }
 
 .bubble {
-  padding: 12px 16px;
+  padding: 11px 15px;
   border-radius: 16px;
-  font-size: 1rem;
-  line-height: 1.6;
+  font-size: 15px;
+  line-height: 1.65;
+  font-weight: 400;
 }
 
-.user-bubble {
-  background-color: var(--brand-primary);
+.bubble-user {
+  background: var(--accent);
   color: #ffffff;
-  border-bottom-right-radius: 2px;
+  border-bottom-right-radius: 4px;
 }
 
-.bot-bubble {
-  background-color: var(--bg-secondary);
+.bubble-user .markdown-body {
+  color: #ffffff;
+}
+
+.bubble-user .markdown-body code {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+}
+
+.bubble-bot {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
+  border-bottom-left-radius: 4px;
   color: var(--text-primary);
-  border: 1px solid var(--border-color);
-  box-shadow: var(--shadow-soft);
-  border-bottom-left-radius: 2px;
 }
 
-/* 状态展示 */
-.status-indicator {
+/* Status */
+.status-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--brand-primary);
+  color: var(--accent);
+  font-size: 13.5px;
+  font-weight: 400;
   font-style: italic;
-  font-size: 0.9rem;
 }
 
-.status-mini {
-  margin-top: 10px;
-  font-size: 0.8rem;
-  color: var(--brand-primary);
-  border-top: 1px dashed var(--border-color);
-  padding-top: 8px;
-}
-
-/* 工具结果卡片 */
-.tool-result-card {
-  background-color: #f8f9fb;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  overflow: hidden;
-  margin-top: -12px; /* 紧跟在思考后面 */
-  border-left: 4px solid var(--brand-primary);
-}
-
-.card-header {
-  padding: 8px 12px;
-  background-color: #f0f2f5;
-  font-size: 0.75rem;
-  color: var(--text-secondary);
+.status-footer {
   display: flex;
   align-items: center;
   gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--accent);
+  font-style: italic;
 }
 
-.card-body {
-  padding: 12px;
+.spin-icon {
+  animation: spin 1.2s linear infinite;
+  flex-shrink: 0;
 }
 
-.card-body pre {
-  margin: 0;
-  font-size: 0.85rem;
-  white-space: pre-wrap;
-  color: #444;
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
+/* Cursor */
 .cursor {
   display: inline-block;
   width: 2px;
-  height: 1.2rem;
-  background-color: currentColor;
-  margin-left: 2px;
+  height: 1em;
+  background: currentColor;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  border-radius: 1px;
   animation: blink 1s step-end infinite;
 }
 
 @keyframes blink {
   0%, 100% { opacity: 1; }
   50% { opacity: 0; }
+}
+
+/* Tool card */
+.tool-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  border-left: 3px solid var(--accent);
+  overflow: hidden;
+  background: var(--bg-secondary);
+  margin-top: -8px;
+}
+
+.tool-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  background: var(--bg-primary);
+  letter-spacing: 0;
+}
+
+.tool-body {
+  padding: 12px;
+}
+
+.tool-body pre {
+  margin: 0;
+  font-family: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text-primary);
+  line-height: 1.6;
+}
+
+.tool-body code {
+  font-family: inherit;
+  font-size: inherit;
 }
 </style>

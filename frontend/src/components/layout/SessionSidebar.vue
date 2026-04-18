@@ -1,184 +1,244 @@
-<!--
-  组件: SessionSidebar.vue
-  
-  功能描述: 多会话管理侧边栏。
-  支持查看会话列表、切换会话、创建新会话及删除会话。
-  适配 Phase 4 白色调 UI。
--->
 <script setup>
 import { useChatStore } from '../../stores/chatStore'
-import { Plus, ChatLineRound, Delete, User } from '@element-plus/icons-vue'
+import { useUserStore } from '../../stores/userStore'
+import { Plus, ChatLineRound, Delete } from '@element-plus/icons-vue'
+import UserSwitcher from './UserSwitcher.vue'
+import SettingsDrawer from './SettingsDrawer.vue'
 
 const chatStore = useChatStore()
+const userStore = useUserStore()
 
-const handleSwitch = (id) => {
-  chatStore.switchSession(id)
-}
-
-const handleDelete = (id) => {
-  chatStore.removeSession(id)
-}
+const handleSwitch = (id) => chatStore.switchSession(id)
+const handleDelete = (id) => chatStore.removeSession(id)
 </script>
 
 <template>
-  <div class="sidebar-container">
-    <div class="sidebar-header">
-      <h2 class="bg-gradient-text">YunxiAgent</h2>
-      <el-button 
-        class="new-chat-btn"
-        :icon="Plus"
-        @click="chatStore.newSession"
-      >
-        开启新对话
-      </el-button>
+  <div class="sidebar">
+    <!-- Logo -->
+    <div class="sidebar-logo">
+      <span class="brand-text">Yunxi</span>
     </div>
 
+    <!-- New chat -->
+    <div class="sidebar-action">
+      <button class="new-chat-btn" @click="chatStore.newSession">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+          <path d="M7 1V13M1 7H13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+        新对话
+      </button>
+    </div>
+
+    <!-- Session list -->
     <div class="session-list">
-      <div 
-        v-for="item in chatStore.sessionList" 
+      <p v-if="chatStore.sessionList.length === 0" class="sessions-empty">暂无会话</p>
+      <div
+        v-for="item in chatStore.sessionList"
         :key="item.id"
         class="session-item"
-        :class="{ 'is-active': chatStore.currentSessionId === item.id }"
+        :class="{ active: chatStore.currentSessionId === item.id }"
         @click="handleSwitch(item.id)"
       >
-        <el-icon class="session-icon"><ChatLineRound /></el-icon>
-        <div class="session-info">
-          <div class="session-name">{{ item.name || '新会话' }}</div>
-          <div class="session-time">{{ item.updated_at.split(' ')[1] }}</div>
+        <div class="session-dot" :class="{ active: chatStore.currentSessionId === item.id }"></div>
+        <div class="session-text">
+          <span class="session-name">{{ item.name || '新会话' }}</span>
+          <span class="session-time">{{ item.updated_at?.split(' ')[1] }}</span>
         </div>
-        <el-button 
-          class="delete-btn"
-          link 
-          :icon="Delete"
-          @click.stop="handleDelete(item.id)"
-        />
+        <button class="delete-btn" @click.stop="handleDelete(item.id)">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+            <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+        </button>
       </div>
     </div>
 
+    <!-- Footer -->
     <div class="sidebar-footer">
-      <div class="user-badge">
-        <el-avatar :size="24" icon="User" />
-        <span>Guest User</span>
-      </div>
+      <UserSwitcher />
+      <button class="settings-btn" @click="userStore.toggleSettings">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <circle cx="8" cy="8" r="2.5" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M8 1.5V3M8 13V14.5M1.5 8H3M13 8H14.5M3.4 3.4L4.4 4.4M11.6 11.6L12.6 12.6M3.4 12.6L4.4 11.6M11.6 4.4L12.6 3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+      </button>
     </div>
+
+    <SettingsDrawer />
   </div>
 </template>
 
 <style scoped>
-.sidebar-container {
+.sidebar {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background-color: var(--bg-secondary);
-  border-right: 1px solid var(--border-color);
+  background-color: var(--bg-sidebar);
+  border-right: 1px solid var(--border);
 }
 
-.sidebar-header {
-  padding: 24px 20px;
+/* Logo */
+.sidebar-logo {
+  padding: 28px 20px 8px;
 }
 
-.sidebar-header h2 {
-  font-size: 1.5rem;
-  margin: 0 0 20px 0;
-  font-weight: 700;
+.brand-text {
+  font-family: 'Syne', sans-serif;
+  font-weight: 800;
+  font-size: 1.35rem;
+  letter-spacing: -0.03em;
+  color: var(--text-primary);
+}
+
+/* New chat button */
+.sidebar-action {
+  padding: 12px 16px;
 }
 
 .new-chat-btn {
   width: 100%;
-  justify-content: flex-start;
-  padding: 12px 16px;
-  border-radius: var(--radius-md);
-  border: 1px dashed var(--border-color) !important;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-secondary);
   color: var(--text-secondary);
-  transition: all 0.2s;
+  font-family: 'DM Sans', sans-serif;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  letter-spacing: -0.01em;
+  box-shadow: var(--shadow-xs);
 }
 
 .new-chat-btn:hover {
-  background-color: var(--bg-primary);
-  color: var(--brand-primary);
-  border-color: var(--brand-primary) !important;
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-light);
+  box-shadow: var(--shadow-sm);
 }
 
+/* Session list */
 .session-list {
   flex: 1;
   overflow-y: auto;
-  padding: 0 12px;
+  padding: 4px 10px;
+}
+
+.sessions-empty {
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-tertiary);
+  margin-top: 32px;
+  font-weight: 300;
 }
 
 .session-item {
   display: flex;
   align-items: center;
-  padding: 12px;
-  margin-bottom: 4px;
+  gap: 10px;
+  padding: 9px 10px;
+  margin-bottom: 2px;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background 0.15s ease;
   position: relative;
-  group: true;
 }
 
-.session-item:hover {
-  background-color: var(--bg-primary);
+.session-item:hover { background: rgba(0, 0, 0, 0.04); }
+.session-item.active { background: rgba(0, 113, 227, 0.06); }
+
+.session-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+  flex-shrink: 0;
+  transition: background 0.2s;
 }
 
-.session-item.is-active {
-  background-color: rgba(64, 158, 255, 0.08);
-  color: var(--brand-primary);
-}
+.session-dot.active { background: var(--accent); }
 
-.session-icon {
-  font-size: 18px;
-  margin-right: 12px;
-  color: var(--text-tertiary);
-}
-
-.is-active .session-icon {
-  color: var(--brand-primary);
-}
-
-.session-info {
+.session-text {
   flex: 1;
-  overflow: hidden;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .session-name {
-  font-size: 0.9rem;
-  font-weight: 500;
+  font-size: 13.5px;
+  font-weight: 450;
+  color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
 }
 
+.session-item.active .session-name { color: var(--accent); font-weight: 500; }
+
 .session-time {
-  font-size: 0.75rem;
+  font-size: 11.5px;
   color: var(--text-tertiary);
-  margin-top: 2px;
+  margin-top: 1px;
+  font-weight: 300;
 }
 
 .delete-btn {
-  opacity: 0;
-  padding: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-xs);
+  border: none;
+  background: transparent;
   color: var(--text-tertiary);
-}
-
-.session-item:hover .delete-btn {
-  opacity: 1;
-}
-
-.delete-btn:hover {
-  color: var(--brand-danger) !important;
-}
-
-.sidebar-footer {
-  padding: 16px;
-  border-top: 1px solid var(--border-color);
-}
-
-.user-badge {
   display: flex;
   align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: all 0.15s ease;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.session-item:hover .delete-btn { opacity: 1; }
+.delete-btn:hover {
+  background: rgba(255, 59, 48, 0.1);
+  color: var(--brand-danger);
+}
+
+/* Footer */
+.sidebar-footer {
+  padding: 14px 16px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  font-size: 0.85rem;
-  color: var(--text-secondary);
+}
+
+.settings-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-tertiary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  flex-shrink: 0;
+}
+
+.settings-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  background: var(--bg-secondary);
 }
 </style>
