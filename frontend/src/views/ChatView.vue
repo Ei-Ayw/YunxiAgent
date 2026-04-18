@@ -146,6 +146,12 @@ const scrollToBottom = () => {
                 index === chatStore.currentMessages.length - 1 &&
                 msg.role === 'assistant'
               "
+              :status="
+                index === chatStore.currentMessages.length - 1 &&
+                msg.role === 'assistant'
+                  ? chatStore.executionStatus
+                  : ''
+              "
             />
           </div>
         </el-scrollbar>
