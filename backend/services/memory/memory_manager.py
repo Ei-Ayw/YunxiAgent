@@ -2,26 +2,46 @@
 模块: memory_manager
 
 功能描述: 会话上下文记忆管理器。
-已升级为基于 SQLite 的持久化存储，支持多用户预留、多会话加载与工具调用历史持久化。
+采用 JSON + SQLite 混合持久化方案：
+- SQLite: 核心数据存储，支持高效查询与多用户、多会话隔离。
+- JSON: 实时同步的会话日志，存储在数据目录下，方便开发者直接查看与备份。
 """
 import uuid
 import json
+import os
 from typing import List, Dict, Any, Optional
 
 from backend.core.logger import logger
 from backend.services.memory.database import db
+from backend.core.config import settings
 
 
 class MemoryManager:
     """
-    会话记忆管理器。
-
-    负责将内存中的对话状态同步至 SQLite 数据库。
+    会话记忆管理器 (JSON + SQLite 混合模式)。
     """
 
     def __init__(self):
-        """初始化时不再持有大容量字典，改由数据库驱动"""
-        pass
+        self.data_dir = settings.DATA_DIR
+
+    def _sync_to_json(self, session_id: str):
+        """
+        将指定会话的完整历史同步回写到一个 JSON 文件中，供用户直接查阅。
+        文件路径: [DATA_DIR]/sessions/[session_id].json
+        """
+        try:
+            sessions_dir = os.path.join(self.data_dir, "sessions_json")
+            os.makedirs(sessions_dir, exist_ok=True)
+            
+            messages = self.get_messages(session_id)
+            json_path = os.path.join(sessions_dir, f"{session_id}.json")
+            
+            with open(json_path, "w", encoding="utf-8") as f:
+                json.dump(messages, f, ensure_ascii=False, indent=2)
+                
+            logger.debug(f"会话 JSON 已同步: {json_path}")
+        except Exception as e:
+            logger.warning(f"同步 JSON 失败: {str(e)}")
 
     def create_session(self, user_id: str = "guest_user", name: str = "新会话") -> str:
         """
@@ -32,6 +52,7 @@ class MemoryManager:
             "INSERT INTO sessions (id, user_id, name) VALUES (?, ?, ?)",
             (session_id, user_id, name)
         )
+        self._sync_to_json(session_id) # 初始化 JSON
         logger.info(f"会话已入库: {session_id} (用户: {user_id})")
         return session_id
 
@@ -53,7 +74,6 @@ class MemoryManager:
             (session_id,)
         )
         
-        # 格式化输出，处理 JSON 反序列化
         messages = []
         for row in rows:
             msg = {
@@ -76,7 +96,7 @@ class MemoryManager:
         tool_calls: Optional[List[Dict[str, Any]]] = None
     ) -> None:
         """
-        向数据库追加消息，并更新会话的最后活跃时间。
+        追加消息并同时回写 JSON 备份。
         """
         tool_calls_json = json.dumps(tool_calls) if tool_calls else None
         
@@ -85,11 +105,13 @@ class MemoryManager:
             (session_id, role, content, tool_calls_json)
         )
         
-        # 更新会话活跃时间
         db.execute(
             "UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (session_id,)
         )
+        
+        # 混合持久化: 同步到 JSON
+        self._sync_to_json(session_id)
 
     def add_message_with_tool_result(
         self, 
@@ -99,21 +121,23 @@ class MemoryManager:
         content: str
     ) -> None:
         """
-        存储工具执行结果 (role: tool)。
+        存储工具执行结果并同步 JSON。
         """
         db.execute(
             "INSERT INTO messages (session_id, role, content, tool_call_id) VALUES (?, ?, ?, ?)",
             (session_id, "tool", content, tool_call_id)
         )
-        # 注意: 智谱接口在 role='tool' 时有时需要 name 字段记录来源，但 tool_call_id 是必须的。
-        # 我们这里暂时按标准 OpenAI 消息结构存储。
+        self._sync_to_json(session_id)
 
     def clear_session(self, session_id: str) -> None:
         """
-        从数据库物理删除会话及其所有关联消息。
+        物理删除数据并清理 JSON 备份。
         """
         db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-        # 由于设置了 ON DELETE CASCADE，关联的 messages 会自动删除（取决于 SQLite 环境配置，
-        # 为了保险我们也可以手动删除）
         db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
-        logger.info(f"会话数据已从数据库抹除: {session_id}")
+        
+        json_path = os.path.join(self.data_dir, "sessions_json", f"{session_id}.json")
+        if os.path.exists(json_path):
+            os.remove(json_path)
+            
+        logger.info(f"会话数据及 JSON 备份已清除: {session_id}")
