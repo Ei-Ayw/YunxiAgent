@@ -1,11 +1,18 @@
 <!--
   组件: App.vue
-
-  功能描述: 根组件。
-  作为应用的顶级容器，配置 Element Plus 全局设置，
-  并挂载路由视图。
+  
+  功能描述: 根组件。已适配 Phase 6: 多用户初始化逻辑。
 -->
 <script setup>
+import { onMounted } from 'vue'
+import { useUserStore } from './stores/userStore'
+
+const userStore = useUserStore()
+
+onMounted(async () => {
+  // 核心初始化：加载用户列表与当前选中的 User
+  await userStore.init()
+})
 </script>
 
 <template>
