@@ -2,40 +2,71 @@
 模块: memory_manager
 
 功能描述: 会话上下文记忆管理器。
-支持标准的 OpenAI/智谱 消息格式，包含对 Tool Calling 状态（tool_calls, tool_result）的支持。
+已升级为基于 SQLite 的持久化存储，支持多用户预留、多会话加载与工具调用历史持久化。
 """
 import uuid
+import json
 from typing import List, Dict, Any, Optional
 
 from backend.core.logger import logger
+from backend.services.memory.database import db
 
 
 class MemoryManager:
     """
     会话记忆管理器。
 
-    维护一个 session_id → 消息列表的映射关系。
-    支持处理工具调用相关的复杂消息结构。
+    负责将内存中的对话状态同步至 SQLite 数据库。
     """
 
     def __init__(self):
-        """初始化内存存储字典"""
-        self._sessions: Dict[str, List[Dict[str, Any]]] = {}
+        """初始化时不再持有大容量字典，改由数据库驱动"""
+        pass
 
-    def create_session(self) -> str:
+    def create_session(self, user_id: str = "guest_user", name: str = "新会话") -> str:
         """
-        创建一个新的会话。
+        在数据库中创建一个新的会话。
         """
         session_id = str(uuid.uuid4())
-        self._sessions[session_id] = []
-        logger.info(f"新会话已创建: {session_id}")
+        db.execute(
+            "INSERT INTO sessions (id, user_id, name) VALUES (?, ?, ?)",
+            (session_id, user_id, name)
+        )
+        logger.info(f"会话已入库: {session_id} (用户: {user_id})")
         return session_id
+
+    def list_sessions(self, user_id: str = "guest_user") -> List[Dict[str, Any]]:
+        """
+        获取指定用户的所有会话列表。
+        """
+        return db.fetch_all(
+            "SELECT * FROM sessions WHERE user_id = ? ORDER BY updated_at DESC",
+            (user_id,)
+        )
 
     def get_messages(self, session_id: str) -> List[Dict[str, Any]]:
         """
-        获取指定会话的完整消息历史。
+        从数据库加载指定会话的完整历史。
         """
-        return self._sessions.get(session_id, [])
+        rows = db.fetch_all(
+            "SELECT role, content, tool_calls, tool_call_id FROM messages WHERE session_id = ? ORDER BY id ASC",
+            (session_id,)
+        )
+        
+        # 格式化输出，处理 JSON 反序列化
+        messages = []
+        for row in rows:
+            msg = {
+                "role": row["role"],
+                "content": row["content"]
+            }
+            if row["tool_calls"]:
+                msg["tool_calls"] = json.loads(row["tool_calls"])
+            if row["tool_call_id"]:
+                msg["tool_call_id"] = row["tool_call_id"]
+            messages.append(msg)
+            
+        return messages
 
     def add_message(
         self, 
@@ -45,17 +76,20 @@ class MemoryManager:
         tool_calls: Optional[List[Dict[str, Any]]] = None
     ) -> None:
         """
-        向指定会话追加一条消息。
-        支持传入 tool_calls 字段（assistant 角色）。
+        向数据库追加消息，并更新会话的最后活跃时间。
         """
-        if session_id not in self._sessions:
-            self._sessions[session_id] = []
+        tool_calls_json = json.dumps(tool_calls) if tool_calls else None
         
-        msg = {"role": role, "content": content}
-        if tool_calls:
-            msg["tool_calls"] = tool_calls
-            
-        self._sessions[session_id].append(msg)
+        db.execute(
+            "INSERT INTO messages (session_id, role, content, tool_calls) VALUES (?, ?, ?, ?)",
+            (session_id, role, content, tool_calls_json)
+        )
+        
+        # 更新会话活跃时间
+        db.execute(
+            "UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (session_id,)
+        )
 
     def add_message_with_tool_result(
         self, 
@@ -65,21 +99,21 @@ class MemoryManager:
         content: str
     ) -> None:
         """
-        向会话追加一条工具执行结果消息 (role: tool)。
+        存储工具执行结果 (role: tool)。
         """
-        if session_id not in self._sessions:
-            self._sessions[session_id] = []
-            
-        self._sessions[session_id].append({
-            "role": "tool",
-            "content": content,
-            "tool_call_id": tool_call_id,
-        })
+        db.execute(
+            "INSERT INTO messages (session_id, role, content, tool_call_id) VALUES (?, ?, ?, ?)",
+            (session_id, "tool", content, tool_call_id)
+        )
+        # 注意: 智谱接口在 role='tool' 时有时需要 name 字段记录来源，但 tool_call_id 是必须的。
+        # 我们这里暂时按标准 OpenAI 消息结构存储。
 
     def clear_session(self, session_id: str) -> None:
         """
-        清空并删除指定会话。
+        从数据库物理删除会话及其所有关联消息。
         """
-        if session_id in self._sessions:
-            del self._sessions[session_id]
-            logger.info(f"会话记忆已清除: {session_id}")
+        db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        # 由于设置了 ON DELETE CASCADE，关联的 messages 会自动删除（取决于 SQLite 环境配置，
+        # 为了保险我们也可以手动删除）
+        db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+        logger.info(f"会话数据已从数据库抹除: {session_id}")
