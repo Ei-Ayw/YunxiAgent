@@ -13,35 +13,49 @@ from backend.services.agent_orchestrator import AgentOrchestrator
 from backend.services.tool_manager import discover_tools, registry
 
 # ---------------------------------------------------------------------------
-# 初始化与自动发现
+# 全局单例 (由 lifespan 异步初始化)
 # ---------------------------------------------------------------------------
-discover_tools()
-tools = registry.get_all_tools()
-logger.info(f"已加载 {len(tools)} 个基础技能模块")
+global_memory = None
+global_zhipu_provider = None
+global_agent_orchestrator = None
 
-# ---------------------------------------------------------------------------
-# 全局单例实例化
-# 在大规模并发的生产环境中，可配合 FastAPI 生命周期管理器 (lifespan) 异步初始化。
-# 当前阶段为无持久化状态的内存模式，全局单例即可满足需求。
-# ---------------------------------------------------------------------------
-global_memory = MemoryManager()
-global_zhipu_provider = ZhipuLLMProvider(
-    api_key=settings.ZHIPU_API_KEY,
-    default_model=settings.DEFAULT_MODEL,
-)
-global_agent_orchestrator = AgentOrchestrator(
-    llm_provider=global_zhipu_provider,
-    memory=global_memory,
-)
 
-logger.info("全局依赖注入容器初始化完成")
+async def initialize_global_dependencies():
+    """
+    异步初始化全局依赖。
+    由 main.py 的 lifespan 调用，确保只初始化一次。
+    """
+    global global_memory, global_zhipu_provider, global_agent_orchestrator
+    
+    if global_memory is not None:
+        return
+
+    # 1. 自动发现基础工具
+    discover_tools()
+    
+    # 2. 实例化核心服务
+    global_memory = MemoryManager()
+    global_zhipu_provider = ZhipuLLMProvider(
+        api_key=settings.ZHIPU_API_KEY,
+        default_model=settings.DEFAULT_MODEL,
+    )
+    global_agent_orchestrator = AgentOrchestrator(
+        llm_provider=global_zhipu_provider,
+        memory=global_memory,
+    )
+    
+    logger.info("全局依赖注入容器异步初始化完成")
 
 
 def get_agent_orchestrator() -> AgentOrchestrator:
     """依赖注入: 获取 Agent 编排器实例"""
+    if global_agent_orchestrator is None:
+        raise RuntimeError("Dependencies not initialized. Call initialize_global_dependencies first.")
     return global_agent_orchestrator
 
 
 def get_memory_manager() -> MemoryManager:
     """依赖注入: 获取记忆管理器实例"""
+    if global_memory is None:
+        raise RuntimeError("Dependencies not initialized. Call initialize_global_dependencies first.")
     return global_memory

@@ -18,11 +18,40 @@ if root_path not in sys.path:
     sys.path.insert(0, root_path)
 
 import uvicorn
+import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from backend.api.v1.chat_router import router as chat_router
+from backend.api.v1.user_router import router as user_router
+from backend.api.v1.skill_router import router as skill_router
 from backend.core.logger import logger
+from backend.core.config import settings
+
+
+from contextlib import asynccontextmanager
+from backend.services.mcp.manager import mcp_manager
+from backend.services.skill_manager import skill_manager
+
+from backend.api.dependencies import initialize_global_dependencies
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # --- 启动阶段 ---
+    logger.info("正在执行异步初始化任务...")
+    # 1. 初始化核心依赖 (工具发现、LLM、Memory)
+    await initialize_global_dependencies()
+    # 2. 初始化 MCP 连接 & 映射工具
+    await mcp_manager.initialize_all()
+    # 3. 初始化语义化技能系统
+    skill_manager.reload_skills()
+    
+    yield
+    
+    # --- 停止阶段 ---
+    logger.info("正在关闭 MCP 连接...")
+    await mcp_manager.stop_all()
 
 
 def create_app() -> FastAPI:
@@ -38,6 +67,7 @@ def create_app() -> FastAPI:
         title="YunxiAgent Backend",
         description="可追踪、可扩展的 Agent 服务系统后端接口",
         version="0.2.0",
+        lifespan=lifespan
     )
 
     # 跨域中间件（开发阶段允许所有源访问，生产环境应收紧 allow_origins）
@@ -47,6 +77,25 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+    )
+
+    # 静态文件挂载：允许通过 /data/avatars 访问上传的头像
+    avatar_dir = os.path.join(settings.DATA_DIR, "avatars")
+    os.makedirs(avatar_dir, exist_ok=True)
+    application.mount("/data/avatars", StaticFiles(directory=avatar_dir), name="avatars")
+
+    # 注册用户模块路由
+    application.include_router(
+        user_router,
+        prefix="/api/v1/user",
+        tags=["user"],
+    )
+
+    # 注册技能与 MCP 模块路由
+    application.include_router(
+        skill_router,
+        prefix="/api/v1/skill",
+        tags=["skill"],
     )
 
     # 注册对话模块路由
