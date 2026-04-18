@@ -66,7 +66,7 @@ class Database:
             )
         """)
 
-        # 2. 消息历史表 (支持存储 JSON 格式的 tool_calls)
+        # 3. 消息历史表 (支持存储 JSON 格式的 tool_calls)
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

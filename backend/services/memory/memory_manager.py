@@ -132,9 +132,9 @@ class MemoryManager:
     def clear_session(self, session_id: str) -> None:
         """
         物理删除数据并清理 JSON 备份。
+        由于 messages 表设置了 ON DELETE CASCADE，删除 sessions 记录会自动同步。
         """
         db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-        db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
         
         json_path = os.path.join(self.data_dir, "sessions_json", f"{session_id}.json")
         if os.path.exists(json_path):
