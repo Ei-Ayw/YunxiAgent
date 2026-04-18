@@ -1,0 +1,6 @@
+fastapi
+uvicorn
+zhipuai
+pydantic
+pydantic-settings
+python-dotenv

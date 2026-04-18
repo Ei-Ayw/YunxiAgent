@@ -1,0 +1,35 @@
+# ==========================
+# YunxiAgent .gitignore
+# ==========================
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+venv/
+.venv/
+
+# 环境变量（含敏感信息，禁止提交）
+.env
+.env.local
+.env.*.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Node / 前端
+node_modules/
+frontend/dist/
+*.local
+
+# 系统文件
+.DS_Store
+Thumbs.db
