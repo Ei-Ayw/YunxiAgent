@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     ZHIPU_API_KEY: str = ""
     # LLM 默认模型标识
     DEFAULT_MODEL: str = "glm-4.7-flash"
+    # 持久化存储目录
+    DATA_DIR: str = "data"
 
     # 指向项目根目录的 .env 文件
     model_config = SettingsConfigDict(
