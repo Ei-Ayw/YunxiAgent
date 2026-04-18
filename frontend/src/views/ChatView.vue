@@ -1,53 +1,35 @@
 <!--
   视图: ChatView.vue
-
-  功能描述: 对话主界面。
-  包含左侧会话管理侧边栏、顶部状态栏、中部消息滚动列表、底部多行输入框。
-  所有对话状态由 Pinia chatStore 统一管理，本组件仅负责视图呈现与用户交互。
+  
+  功能描述: 对话主界面 (Phase 4 Premium Light).
+  继承了多会话侧边栏与高亮渐变设计。
 -->
 <script setup>
 import { ref, watch, nextTick, onMounted } from 'vue'
-import { Microphone, Setting, ChatDotRound } from '@element-plus/icons-vue'
+import { Selection, SemiSelect } from '@element-plus/icons-vue'
 import { useChatStore } from '../stores/chatStore'
 import MessageBubble from '../components/chat/MessageBubble.vue'
+import SessionSidebar from '../components/layout/SessionSidebar.vue'
 
 const chatStore = useChatStore()
 const userInput = ref('')
 const scrollbarRef = ref(null)
 
-/**
- * 组件挂载时自动初始化会话
- * 向后端请求分配 session_id，确保首次对话即可正常工作
- */
 onMounted(async () => {
   await chatStore.initSession()
 })
 
-/**
- * 发送消息处理函数
- * 由回车键或发送按钮触发
- */
 const handleSend = () => {
   if (!userInput.value.trim() || chatStore.isLoading) return
   const msg = userInput.value
   userInput.value = ''
 
-  // 将业务逻辑委托给 Pinia Store 处理
   chatStore.sendMessage(msg).then(() => {
     scrollToBottom()
   })
-  // 用户发送后立即滚动一次
   scrollToBottom()
 }
 
-/**
- * 创建全新会话
- */
-const handleNewSession = async () => {
-  await chatStore.newSession()
-}
-
-// 监听消息列表变化，自动滚动到底部（确保打字机效果始终可见）
 watch(
   () => chatStore.currentMessages,
   () => {
@@ -56,9 +38,6 @@ watch(
   { deep: true }
 )
 
-/**
- * 将聊天滚动区域滚到底部
- */
 const scrollToBottom = () => {
   setTimeout(() => {
     if (scrollbarRef.value) {
@@ -69,74 +48,40 @@ const scrollToBottom = () => {
 </script>
 
 <template>
-  <el-container class="app-container">
-    <!-- ===== 左侧边栏: 会话管理与功能导航 ===== -->
-    <el-aside width="260px" class="glass-panel sidebar">
-      <div class="logo-box">
-        <h2 class="bg-gradient-text">YunxiAgent</h2>
-        <el-tag
-          type="primary"
-          size="small"
-          effect="dark"
-          color="rgba(64,158,255,0.2)"
-          style="border: 1px solid #409eff"
-        >
-          Enterprise
-        </el-tag>
-      </div>
-
-      <el-menu
-        default-active="1"
-        class="custom-menu"
-        background-color="transparent"
-        text-color="#eee"
-        active-text-color="#409eff"
-      >
-        <el-menu-item index="1" @click="handleNewSession">
-          <el-icon><ChatDotRound /></el-icon>
-          <span>全新会话</span>
-        </el-menu-item>
-        <el-menu-item index="2" disabled>
-          <el-icon><Setting /></el-icon>
-          <span>知识库中心 (规划中)</span>
-        </el-menu-item>
-        <el-menu-item index="3" disabled>
-          <el-icon><Microphone /></el-icon>
-          <span>语音模式 (规划中)</span>
-        </el-menu-item>
-      </el-menu>
+  <el-container class="app-layout">
+    <!-- 左侧会话管理 -->
+    <el-aside width="280px" class="layout-aside">
+      <SessionSidebar />
     </el-aside>
 
-    <!-- ===== 右侧主展示区 ===== -->
-    <el-container>
-      <!-- 顶部状态栏 -->
-      <el-header class="glass-panel main-header">
-        <div class="header-content">
-          <span>
-            当前模型:
-            <strong style="color: #409eff">ZhiPu GLM-4.7-Flash</strong>
-          </span>
-          <el-badge is-dot class="status-indicator" type="success">
-            实时在线
-          </el-badge>
+    <el-container class="layout-main">
+      <!-- 顶部 Header -->
+      <el-header class="main-header">
+        <div class="header-left">
+          <span class="model-tag">ZhiPu GLM-4.7-Flash</span>
+        </div>
+        <div class="header-right">
+          <el-badge is-dot type="success">实时在线</el-badge>
         </div>
       </el-header>
 
-      <!-- 聊天消息滚动区域 -->
-      <el-main class="chat-main">
-        <el-scrollbar ref="scrollbarRef" always>
-          <div class="chat-history-list">
-            <!-- 空状态: 无历史消息时的引导提示 -->
-            <template v-if="chatStore.currentMessages.length === 0">
-              <div class="empty-state">
-                <h2>有何吩咐？</h2>
-                <p>
-                  我可以写代码、规划架构、或是连接外部 API 提供决策支持。
-                </p>
+      <!-- 聊天主要滚动区 -->
+      <el-main class="chat-viewport">
+        <el-scrollbar ref="scrollbarRef">
+          <div class="chat-content">
+            <!-- 空状态 -->
+            <transition name="fade">
+              <div v-if="chatStore.currentMessages.length === 0" class="empty-state">
+                <h1 class="bg-gradient-text">有什么我可以帮您的？</h1>
+                <p>为您提供专业、精准、具备执行能力的 Agent 支持</p>
+                <div class="quick-starts">
+                  <el-tag round plain @click="userInput='帮我查查现在的时间'">查询时间</el-tag>
+                  <el-tag round plain @click="userInput='列出当前目录文件'">项目概览</el-tag>
+                </div>
               </div>
-            </template>
+            </transition>
 
-            <!-- 消息气泡列表 -->
+            <!-- 消息气泡 -->
             <MessageBubble
               v-for="(msg, index) in chatStore.currentMessages"
               :key="index"
@@ -157,166 +102,156 @@ const scrollToBottom = () => {
         </el-scrollbar>
       </el-main>
 
-      <!-- ===== 底部输入区 ===== -->
-      <el-footer class="chat-footer">
-        <div class="input-wrapper glass-panel">
+      <!-- 底部输入区 -->
+      <el-footer class="main-footer">
+        <div class="input-container premium-card">
           <el-input
             v-model="userInput"
             type="textarea"
-            :autosize="{ minRows: 2, maxRows: 6 }"
-            placeholder="输入您的指令，回车发送，Shift + Enter 换行"
+            :autosize="{ minRows: 1, maxRows: 8 }"
+            placeholder="输入指令，Shift + Enter 换行"
             @keydown.enter.prevent.exact="handleSend"
             resize="none"
           />
-          <div class="action-bar">
-            <el-tooltip content="语音输入暂未开放" placement="top">
-              <el-button circle plain color="#333" :icon="Microphone" />
-            </el-tooltip>
-            <el-button
-              type="primary"
-              color="#409eff"
-              round
-              @click="handleSend"
-              :loading="chatStore.isLoading"
+          <div class="input-actions">
+            <div class="left-tools">
+              <!-- 此处可放置附件/语音图标，暂留空 -->
+            </div>
+            <el-button 
+              type="primary" 
+              round 
               class="send-btn"
+              :loading="chatStore.isLoading"
+              @click="handleSend"
             >
-              {{ chatStore.isLoading ? '执行中...' : '发送指令' }}
+              发送
             </el-button>
           </div>
         </div>
+        <div class="footer-hint">YunxiAgent 可能会产生错误，请核实重要信息。</div>
       </el-footer>
     </el-container>
   </el-container>
 </template>
 
 <style scoped>
-/* ===== 全局容器 ===== */
-.app-container {
+.app-layout {
   height: 100vh;
+  background-color: var(--bg-primary);
 }
 
-/* ===== Logo 渐变文字 ===== */
-.bg-gradient-text {
-  background: -webkit-linear-gradient(315deg, #42d392 25%, #647eff);
-  background-clip: text;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  margin-right: 8px;
+.layout-aside {
+  z-index: 100;
 }
 
-/* ===== 侧边栏 ===== */
-.sidebar {
-  border-right: 1px solid rgba(255, 255, 255, 0.05);
+.layout-main {
+  background-color: var(--bg-primary);
   display: flex;
   flex-direction: column;
 }
 
-.logo-box {
-  padding: 24px 20px;
-  display: flex;
-  align-items: center;
-}
-
-.custom-menu {
-  border-right: none;
-}
-
-.custom-menu .el-menu-item:hover {
-  background-color: rgba(255, 255, 255, 0.05) !important;
-  border-radius: 8px;
-}
-
-/* ===== 顶部状态栏 ===== */
 .main-header {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  height: 60px;
+  background-color: rgba(255, 255, 255, 0.8);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border-color);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 32px;
+  padding: 0 40px;
 }
 
-.header-content {
-  width: 100%;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
+.model-tag {
   font-size: 0.9rem;
-  color: #a0a0a0;
+  font-weight: 600;
+  color: var(--brand-primary);
 }
 
-/* ===== 聊天主区域 ===== */
-.chat-main {
-  /* 径向渐变背景，制造高级空间感 */
-  background: radial-gradient(
-    circle at 50% -20%,
-    rgba(35, 35, 40, 1) 0%,
-    rgba(18, 18, 18, 1) 80%
-  );
+.chat-viewport {
+  flex: 1;
   padding: 0;
 }
 
-.chat-history-list {
-  padding: 24px 15%;
+.chat-content {
+  padding: 40px 15% 20px 15%;
   min-height: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
 }
 
-/* ===== 空状态引导 ===== */
 .empty-state {
+  height: 60vh;
   display: flex;
   flex-direction: column;
   justify-content: center;
   align-items: center;
-  height: 40vh;
-  color: #777;
+  text-align: center;
 }
 
-.empty-state h2 {
-  color: #ddd;
-  font-weight: 400;
+.empty-state h1 {
+  font-size: 2.2rem;
+  margin-bottom: 16px;
 }
 
-/* ===== 底部输入区 ===== */
-.chat-footer {
-  height: auto;
-  padding: 24px 15%;
-  background: transparent;
+.empty-state p {
+  color: var(--text-secondary);
+  margin-bottom: 32px;
 }
 
-.input-wrapper {
-  background: rgba(30, 30, 30, 0.6) !important;
-  border-radius: 16px;
-  padding: 12px 16px;
+.quick-starts {
   display: flex;
-  flex-direction: column;
   gap: 12px;
 }
 
-/* 深度穿透 Element Plus 文本域样式，使其融入暗色主题 */
-.input-wrapper :deep(.el-textarea__inner) {
-  background: transparent;
+.quick-starts .el-tag {
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.quick-starts .el-tag:hover {
+  border-color: var(--brand-primary);
+  color: var(--brand-primary);
+}
+
+.main-footer {
+  height: auto;
+  padding: 0 15% 32px 15%;
+}
+
+.input-container {
+  padding: 12px 16px;
+  background: #fff;
+}
+
+.input-container :deep(.el-textarea__inner) {
+  box-shadow: none;
   border: none;
-  box-shadow: none;
-  color: #eee;
-  font-size: 1rem;
-  padding: 0;
+  font-size: 1.05rem;
+  padding: 8px 0;
+  background: transparent;
 }
 
-.input-wrapper :deep(.el-textarea__inner:focus) {
-  box-shadow: none;
-}
-
-/* ===== 操作栏 ===== */
-.action-bar {
+.input-actions {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  margin-top: 8px;
 }
 
 .send-btn {
-  font-weight: bold;
-  padding: 12px 24px;
+  padding: 10px 24px;
+}
+
+.footer-hint {
+  text-align: center;
+  font-size: 0.75rem;
+  color: var(--text-tertiary);
+  margin-top: 12px;
+}
+
+/* 动画 */
+.fade-enter-active, .fade-leave-active {
+  transition: opacity 0.3s;
+}
+.fade-enter-from, .fade-leave-to {
+  opacity: 0;
 }
 </style>
