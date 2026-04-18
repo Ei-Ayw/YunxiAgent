@@ -36,14 +36,33 @@ class Database:
         conn = self._get_connection()
         cursor = conn.cursor()
 
-        # 1. 会话表 (增加 user_id 用于多用户扩展)
+        # 1. 用户表 (存储个性化资料与配置)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                avatar_path TEXT,
+                config_json TEXT, -- 存储加密后的 API Key, 偏好模型等
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        # 创建默认用户
+        cursor.execute("SELECT id FROM users WHERE id = 'guest_user'")
+        if not cursor.fetchone():
+            cursor.execute(
+                "INSERT INTO users (id, username) VALUES ('guest_user', '访客用户')"
+            )
+
+        # 2. 会话表 (保持原有结构)
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
                 user_id TEXT DEFAULT 'guest_user',
                 name TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
             )
         """)
 
