@@ -10,6 +10,14 @@ from backend.core.logger import logger
 from backend.services.memory.memory_manager import MemoryManager
 from backend.services.llm_provider.zhipu_provider import ZhipuLLMProvider
 from backend.services.agent_orchestrator import AgentOrchestrator
+from backend.services.tool_manager import discover_tools, registry
+
+# ---------------------------------------------------------------------------
+# 初始化与自动发现
+# ---------------------------------------------------------------------------
+discover_tools()
+tools = registry.get_all_tools()
+logger.info(f"已加载 {len(tools)} 个基础技能模块")
 
 # ---------------------------------------------------------------------------
 # 全局单例实例化
