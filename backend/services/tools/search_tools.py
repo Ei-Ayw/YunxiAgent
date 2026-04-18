@@ -5,6 +5,7 @@
 按 SEARCH_PROVIDERS_ORDER 配置依次尝试多家搜索源，任意一家成功即返回；
 全部失败时给出统一的友好错误文案。
 """
+import asyncio
 import time
 from typing import List
 
@@ -19,6 +20,12 @@ from backend.services.tools.search_providers import (
 )
 
 MAX_RESULTS_LIMIT = 20
+# 整次 web_search 调用的硬上限（秒）。单个 provider 超时由 provider 自己控制，
+# 这里是兜底：即使所有 provider 都 hang，也不会让用户等超过此时长。
+OVERALL_TIMEOUT_SEC = 15.0
+# 单条结果字段长度截断：防搜索结果内的 prompt injection + 节省 LLM token
+TITLE_MAX_LEN = 200
+SNIPPET_MAX_LEN = 500
 
 
 class WebSearchTool(BaseTool):
@@ -73,7 +80,9 @@ class WebSearchTool(BaseTool):
         }
 
     async def execute(self, **kwargs) -> str:
-        query = (kwargs.get("query") or "").strip()
+        # 防御非字符串 query（如 LLM 传了数字或列表时 .strip() 会崩）
+        raw_query = kwargs.get("query")
+        query = str(raw_query).strip() if raw_query is not None else ""
         raw_max = kwargs.get("max_results", 5)
 
         if not query:
@@ -92,6 +101,17 @@ class WebSearchTool(BaseTool):
         if not self._providers:
             return "搜索失败: 未配置可用的搜索源，请检查 SEARCH_PROVIDERS_ORDER。"
 
+        # 整次调用包一层总体超时，防止 provider 全部 hang 导致用户无限等待
+        try:
+            return await asyncio.wait_for(
+                self._search_with_fallback(query, max_results),
+                timeout=OVERALL_TIMEOUT_SEC,
+            )
+        except asyncio.TimeoutError:
+            logger.error(f"web_search 总体超时 (> {OVERALL_TIMEOUT_SEC}s): {query!r}")
+            return "搜索失败: 联网搜索响应超时，请稍后再试。"
+
+    async def _search_with_fallback(self, query: str, max_results: int) -> str:
         any_provider_responded = False
         for provider in self._providers:
             started = time.perf_counter()
@@ -119,12 +139,30 @@ class WebSearchTool(BaseTool):
         return "搜索失败: 联网搜索暂时不可用，我可以基于已有知识先帮您分析，或稍后再试。"
 
     @staticmethod
-    def _format_results(results: List[SearchResult]) -> str:
-        blocks = [
-            f"标题: {r.title}\n链接: {r.url}\n摘要: {r.snippet}\n"
-            for r in results
-        ]
+    def _truncate(text: str, max_len: int) -> str:
+        if len(text) <= max_len:
+            return text
+        return text[:max_len] + "…"
+
+    @classmethod
+    def _format_results(cls, results: List[SearchResult]) -> str:
+        blocks = []
+        for r in results:
+            title = cls._truncate(r.title, TITLE_MAX_LEN)
+            snippet = cls._truncate(r.snippet, SNIPPET_MAX_LEN)
+            parts = [f"标题: {title}", f"链接: {r.url}", f"摘要: {snippet}"]
+            if r.provider:
+                parts.append(f"来源: {r.provider}")
+            blocks.append("\n".join(parts) + "\n")
         return "\n---\n".join(blocks)
+
+    async def close(self) -> None:
+        """释放所有 provider 持有的资源。应用停机时调用；测试结束也应调用。"""
+        for provider in self._providers:
+            try:
+                await provider.close()
+            except Exception as e:
+                logger.warning(f"[{provider.name}] close 失败: {e}")
 
 
 registry.register(WebSearchTool())
