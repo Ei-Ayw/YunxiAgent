@@ -2,31 +2,30 @@
 模块: agent_orchestrator
 
 功能描述: Agent 核心调度总线。
-负责协调 LLM 提供商、记忆管理器以及（未来的）工具调用模块，
-将用户输入转化为结构化的 SSE 流式响应。
+负责协调 LLM 提供商、记忆管理器与工具注册器。
+实现 ReAct 推理循环：思考 -> 调用工具 -> 观测 -> 最终回答。
 """
 import json
-from typing import AsyncGenerator
+import asyncio
+from typing import AsyncGenerator, List, Dict, Any
 
 from backend.core.interfaces.base_llm import BaseLLMProvider
 from backend.core.logger import logger
 from backend.services.memory.memory_manager import MemoryManager
+from backend.services.tool_manager import registry
 
 
 class AgentOrchestrator:
     """
     Agent 调度总线。
 
-    整合 LLM 模型调用、会话记忆管理与 SSE 流式输出，
-    是后端处理用户请求的核心入口。
+    整合 LLM 模型调用、会话记忆管理与工具执行。
+    支持多轮工具调用循环与 SSE 状态实时推送。
     """
 
     def __init__(self, llm_provider: BaseLLMProvider, memory: MemoryManager):
         """
         初始化 Agent 编排器。
-
-        :param llm_provider: 实现了 BaseLLMProvider 接口的 LLM 提供商实例
-        :param memory: 会话记忆管理器实例
         """
         self.llm = llm_provider
         self.memory = memory
@@ -36,49 +35,103 @@ class AgentOrchestrator:
         self, session_id: str, prompt: str, **kwargs
     ) -> AsyncGenerator[str, None]:
         """
-        处理用户对话请求，返回 SSE 格式的流式数据块。
-
-        流程:
-        1. 将用户消息存入记忆
-        2. 组装完整上下文并调用 LLM
-        3. 将 LLM 输出逐块包装为 SSE 格式
-        4. 将助手完整回复存入记忆
-
-        :param session_id: 会话唯一标识
-        :param prompt: 用户的输入文本
-        :param kwargs: 传递给 LLM 的额外参数
-        :return: 异步生成器，产出 SSE 格式字符串
+        处理用户对话请求，支持 ReAct 循环与 SSE 流式输出。
         """
-        # 1. 将用户消息存入会话记忆
+        # 1. 记录用户意图
         self.memory.add_message(session_id=session_id, role="user", content=prompt)
-        messages = self.memory.get_messages(session_id)
-        logger.info(f"处理会话 {session_id[:8]}... 的请求，上下文长度: {len(messages)} 条")
+        
+        # 2. 准备工具集 (每次请求都重新绑定以确保最新)
+        tool_schemas = registry.get_schemas()
+        self.llm.bind_tools(tool_schemas)
 
-        # 用于收集助手的完整回复文本
-        full_assistant_reply = ""
+        # 3. 进入推理循环 (最大限制 5 轮，防止死循环)
+        max_turns = 5
+        current_turn = 0
+        
+        while current_turn < max_turns:
+            current_turn += 1
+            messages = self.memory.get_messages(session_id)
+            logger.info(f"会话 {session_id[:8]} 第 {current_turn} 轮推理开始...")
 
-        try:
-            # 2. 调用大语言模型，获取流式输出
-            async for chunk in self.llm.chat_stream(messages=messages, **kwargs):
-                full_assistant_reply += chunk
+            assistant_text_accumulator = ""
+            current_tool_calls = []
 
-                # 3. 将每个文本块包装为 SSE 标准格式
-                data = json.dumps({"content": chunk}, ensure_ascii=False)
-                yield f"data: {data}\n\n"
+            try:
+                # 调用 LLM 获取流式响应
+                async for chunk in self.llm.chat_stream(messages=messages, **kwargs):
+                    # 处理文本内容
+                    if chunk["type"] == "text":
+                        content = chunk["content"]
+                        assistant_text_accumulator += content
+                        # 推送给前端
+                        yield f"data: {json.dumps({'content': content}, ensure_ascii=False)}\n\n"
+                    
+                    # 处理工具调用指令
+                    elif chunk["type"] == "tool_call":
+                        current_tool_calls = chunk["tool_calls"]
+                    
+                    # 处理错误
+                    elif chunk["type"] == "error":
+                        yield f"data: {json.dumps({'error': chunk['content']}, ensure_ascii=False)}\n\n"
+                        return
 
-        except Exception as e:
-            logger.error(f"LLM 调用异常: {str(e)}")
-            error_data = json.dumps({"error": str(e)}, ensure_ascii=False)
-            yield f"data: {error_data}\n\n"
+                # 4. 判断是否需要执行工具
+                if current_tool_calls:
+                    # 先将模型的“思考/指令”存入记忆 (OpenAI 规范要求)
+                    self.memory.add_message(
+                        session_id=session_id,
+                        role="assistant",
+                        content=assistant_text_accumulator or None,
+                        tool_calls=current_tool_calls
+                    )
 
-        finally:
-            # 4. 将助手的完整回复存入记忆，供后续对话使用
-            if full_assistant_reply:
-                self.memory.add_message(
-                    session_id=session_id,
-                    role="assistant",
-                    content=full_assistant_reply,
-                )
+                    # 执行所有工具调用
+                    for tool_call in current_tool_calls:
+                        func_name = tool_call["function"]["name"]
+                        func_args_str = tool_call["function"]["arguments"]
+                        
+                        # 向前端发送“正在执行”状态提示
+                        yield f"data: {json.dumps({'status': f'正在调用工具: {func_name}...'}, ensure_ascii=False)}\n\n"
+                        
+                        try:
+                            args = json.loads(func_args_str)
+                            tool = registry.get_tool(func_name)
+                            
+                            if tool:
+                                logger.info(f"执行工具 {func_name}，参数: {args}")
+                                observation = await tool.execute(**args)
+                            else:
+                                observation = f"错误: 工具 '{func_name}' 未找到。"
+                            
+                        except Exception as e:
+                            logger.error(f"工具执行失败: {str(e)}")
+                            observation = f"执行出错: {str(e)}"
 
-            # SSE 流结束标志
-            yield "data: [DONE]\n\n"
+                        # 将观测结果存入记忆
+                        self.memory.add_message_with_tool_result(
+                            session_id=session_id,
+                            tool_call_id=tool_call["id"],
+                            name=func_name,
+                            content=str(observation)
+                        )
+                    
+                    # 继续下一轮推理
+                    continue
+
+                else:
+                    # 没有工具调用，说明是最终回答
+                    if assistant_text_accumulator:
+                        self.memory.add_message(
+                            session_id=session_id, 
+                            role="assistant", 
+                            content=assistant_text_accumulator
+                        )
+                    break
+
+            except Exception as e:
+                logger.error(f"推理循环异常: {str(e)}")
+                yield f"data: {json.dumps({'error': str(e)}, ensure_ascii=False)}\n\n"
+                break
+
+        # SSE 流结束标志
+        yield "data: [DONE]\n\n"
