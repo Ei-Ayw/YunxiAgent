@@ -12,6 +12,7 @@ import {
   getSessionMessages,
   deleteSession
 } from '../api/agent.js'
+import { useUserStore } from './userStore.js'
 
 export const useChatStore = defineStore('chat', {
   state: () => ({
@@ -24,6 +25,8 @@ export const useChatStore = defineStore('chat', {
     isInitialized: false,
     errorMessage: '',
     executionStatus: '',
+    /** 性能指标: { llm_latency_ms, first_token_ms, tools_latency_ms, turn } */
+    lastMetrics: null,
   }),
 
   getters: {
@@ -35,15 +38,20 @@ export const useChatStore = defineStore('chat', {
 
   actions: {
     /**
-     * 加载所有历史会话列表
+     * 加载指定用户的所有历史会话列表
      */
-    async loadSessionList() {
+    async loadSessionList(userId) {
+      const uStore = useUserStore()
+      const targetId = userId || uStore.currentUser?.id || 'guest_user'
       try {
-        const list = await listSessions()
+        const list = await listSessions(targetId)
         this.sessionList = list
         // 如果有会话且未选中，默认选中第一个
         if (list.length > 0 && !this.currentSessionId) {
           await this.switchSession(list[0].id)
+        } else if (list.length === 0) {
+          this.currentSessionId = null
+          this.sessions = {}
         }
       } catch (error) {
         this.errorMessage = '加载会话列表失败'
@@ -70,7 +78,8 @@ export const useChatStore = defineStore('chat', {
      */
     async initSession() {
       if (this.isInitialized) return
-      await this.loadSessionList()
+      const uStore = useUserStore()
+      await this.loadSessionList(uStore.currentUser?.id)
       // 如果没有任何会话，则新建一个
       if (this.sessionList.length === 0) {
         await this.newSession()
@@ -81,6 +90,7 @@ export const useChatStore = defineStore('chat', {
     async sendMessage(prompt) {
       if (!this.currentSessionId) await this.initSession()
       const sessionId = this.currentSessionId
+      const uStore = useUserStore()
       
       this.sessions[sessionId].push({ role: 'user', content: prompt })
       this.isLoading = true
@@ -99,6 +109,9 @@ export const useChatStore = defineStore('chat', {
           else if (type === 'status') {
             this.executionStatus = data
           } 
+          else if (type === 'metrics') {
+            this.lastMetrics = data
+          }
           else if (type === 'error') {
             this.errorMessage = data
           }
@@ -109,16 +122,17 @@ export const useChatStore = defineStore('chat', {
         this.isLoading = false
         this.executionStatus = ''
         // 刷新列表（更新 updated_at 字样）
-        await this.loadSessionList()
+        await this.loadSessionList(uStore.currentUser?.id)
       }
     },
 
     async newSession() {
+      const uStore = useUserStore()
       try {
-        const sessionId = await createSession()
+        const sessionId = await createSession(uStore.currentUser?.id)
         this.currentSessionId = sessionId
         this.sessions[sessionId] = []
-        await this.loadSessionList()
+        await this.loadSessionList(uStore.currentUser?.id)
       } catch (error) {
         this.errorMessage = '创建新会话失败'
       }
