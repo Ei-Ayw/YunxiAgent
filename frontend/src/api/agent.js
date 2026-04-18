@@ -2,34 +2,85 @@
  * 模块: agent.js
  *
  * 功能描述: 前端与后端 Agent 服务的通信封装。
- * 已增加对多会话持久化数据的加载支持。
+ * 已增加用户管理、头像上传及【核心技能/MCP】支持。
  */
 
 const API_BASE_URL = 'http://localhost:8000/api/v1'
 
-/**
- * 获取所有会话列表
- */
+/* --- 用户管理 --- */
+
+export const listUsers = async () => {
+  const response = await fetch(`${API_BASE_URL}/user/list`)
+  return await response.json()
+}
+
+export const createUser = async (username) => {
+  const formData = new FormData()
+  formData.append('username', username)
+  const response = await fetch(`${API_BASE_URL}/user/create`, {
+    method: 'POST',
+    body: formData
+  })
+  return await response.json()
+}
+
+export const uploadAvatar = async (userId, file) => {
+  const formData = new FormData()
+  formData.append('file', file)
+  const response = await fetch(`${API_BASE_URL}/user/${userId}/avatar`, {
+    method: 'POST',
+    body: formData
+  })
+  return await response.json()
+}
+
+export const updateUserProfile = async (userId, data) => {
+  const response = await fetch(`${API_BASE_URL}/user/${userId}/profile`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data)
+  })
+  return await response.json()
+}
+
+export const getUserProfile = async (userId) => {
+  const response = await fetch(`${API_BASE_URL}/user/${userId}/profile`)
+  return await response.json()
+}
+
+/* --- 技能与 MCP 管理 --- */
+
+export const fetchSkillList = async () => {
+  const response = await fetch(`${API_BASE_URL}/skill/list`)
+  return await response.json()
+}
+
+export const reloadSkills = async () => {
+  const response = await fetch(`${API_BASE_URL}/skill/reload`, { method: 'POST' })
+  return await response.json()
+}
+
+export const fetchMcpStatus = async () => {
+  const response = await fetch(`${API_BASE_URL}/skill/mcp/status`)
+  return await response.json()
+}
+
+/* --- 会话管理 --- */
+
 export const listSessions = async (userId = 'guest_user') => {
   const response = await fetch(`${API_BASE_URL}/chat/sessions?user_id=${userId}`)
   if (!response.ok) throw new Error('加载会话列表失败')
   return await response.json()
 }
 
-/**
- * 加载指定会话的所有消息历史
- */
 export const getSessionMessages = async (sessionId) => {
   const response = await fetch(`${API_BASE_URL}/chat/session/${sessionId}/messages`)
   if (!response.ok) throw new Error('加载消息历史失败')
   return await response.json()
 }
 
-/**
- * 向后端创建一个新的会话
- */
-export const createSession = async () => {
-  const response = await fetch(`${API_BASE_URL}/chat/session`, {
+export const createSession = async (userId = 'guest_user') => {
+  const response = await fetch(`${API_BASE_URL}/chat/session?user_id=${userId}`, {
     method: 'POST',
   })
   if (!response.ok) throw new Error('创建会话失败')
@@ -37,9 +88,6 @@ export const createSession = async () => {
   return data.session_id
 }
 
-/**
- * 彻底删除某个会话
- */
 export const deleteSession = async (sessionId) => {
   const response = await fetch(`${API_BASE_URL}/chat/session/${sessionId}`, {
     method: 'DELETE',
@@ -48,9 +96,8 @@ export const deleteSession = async (sessionId) => {
   return await response.json()
 }
 
-/**
- * 处理 SSE 流式响应
- */
+/* --- 流式对话 --- */
+
 export const fetchAgentStream = async (sessionId, prompt, onEvent) => {
   const response = await fetch(`${API_BASE_URL}/chat/stream`, {
     method: 'POST',
