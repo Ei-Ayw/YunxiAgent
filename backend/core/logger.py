@@ -1,36 +1,72 @@
 """
 模块: logger
 
-功能描述: 全局结构化日志管理。提供统一的日志格式和输出配置，
-所有后端模块应通过 `from backend.core.logger import logger` 引用。
+功能描述: 全局结构化日志管理。
+支持控制台与文件的双路输出，并具备日志滚动（Rotation）功能。
+文件日志默认存储在 data/logs/ 目录下。
 """
 import logging
+import os
 import sys
+from logging.handlers import RotatingFileHandler
+
+# 注意：由于 logger 在 config 之前加载可能会有路径问题，
+# 这里采用硬编码默认值或延迟加载策略。
+# 但通常 backend.core.config 会先于业务代码加载。
+try:
+    from backend.core.config import settings
+    LOG_LEVEL = getattr(settings, "LOG_LEVEL", "INFO")
+    LOG_DIR = getattr(settings, "LOG_DIR", "data/logs")
+except ImportError:
+    LOG_LEVEL = "INFO"
+    LOG_DIR = "data/logs"
 
 
 def setup_logger(name: str = "yunxi_agent") -> logging.Logger:
     """
-    创建并配置一个命名日志器。
-
-    :param name: 日志器名称，默认为 'yunxi_agent'
-    :return: 配置完成的 Logger 实例
+    配置并返回一个全局日志器。
     """
     _logger = logging.getLogger(name)
-    _logger.setLevel(logging.INFO)
+    _logger.setLevel(LOG_LEVEL)
 
-    # 避免重复添加 handler（模块被多次导入时的防护）
     if not _logger.handlers:
-        formatter = logging.Formatter(
+        # 1. 定义格式
+        # 控制台格式（精简）
+        console_formatter = logging.Formatter(
             "[%(asctime)s] %(levelname)s in %(module)s: %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         )
+        # 文件格式（详细，含行号）
+        file_formatter = logging.Formatter(
+            "[%(asctime)s] [%(levelname)s] [%(name)s] [%(module)s:%(lineno)d] - %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
 
-        handler = logging.StreamHandler(sys.stdout)
-        handler.setFormatter(formatter)
-        _logger.addHandler(handler)
+        # 2. 控制台 Handler
+        console_handler = logging.StreamHandler(sys.stdout)
+        console_handler.setFormatter(console_formatter)
+        _logger.addHandler(console_handler)
+
+        # 3. 文件 Handler (Rotating)
+        try:
+            if not os.path.exists(LOG_DIR):
+                os.makedirs(LOG_DIR, exist_ok=True)
+            
+            log_file = os.path.join(LOG_DIR, "app.log")
+            # 每个文件 5MB，保留 5 个备份
+            file_handler = RotatingFileHandler(
+                log_file, 
+                maxBytes=5 * 1024 * 1024, 
+                backupCount=5, 
+                encoding="utf-8"
+            )
+            file_handler.setFormatter(file_formatter)
+            _logger.addHandler(file_handler)
+        except Exception as e:
+            print(f"无法初始化文件日志系统: {str(e)}")
 
     return _logger
 
 
-# 全局日志实例，供其他模块直接导入使用
+# 全局唯一实例
 logger = setup_logger()
