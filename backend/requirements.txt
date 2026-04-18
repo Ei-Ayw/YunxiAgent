@@ -4,3 +4,5 @@ zhipuai
 pydantic
 pydantic-settings
 python-dotenv
+httpx
+ddgs

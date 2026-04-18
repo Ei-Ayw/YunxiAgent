@@ -32,8 +32,8 @@ class Settings(BaseSettings):
 
     # 联网搜索 Provider 触发顺序（逗号分隔，主源在前）
     SEARCH_PROVIDERS_ORDER: str = "ddg,searx"
-    # SearX 公共实例基础 URL，用于 fallback 搜索
-    SEARX_BASE_URL: str = "https://searx.be"
+    # SearX 公共实例列表（分号分隔），按顺序尝试直至成功；公共实例波动较大，建议自托管覆盖
+    SEARX_BASE_URLS: str = "https://paulgo.io;https://priv.au;https://searx.be"
 
     # 指向项目根目录的 .env 文件
     model_config = SettingsConfigDict(
