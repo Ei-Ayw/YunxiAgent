@@ -1,20 +1,28 @@
 /**
- * 模块: chatStore.js (Pinia Store)
+ * 模块: chatStore.js
  *
- * 功能描述: 对话状态管理中心。
- * 适配了 Phase 3 的工具调用逻辑，支持显示“正在执行工具...”的实时状态。
+ * 功能描述: 适配多会话持久化的状态管理。
+ * 支持会话列表加载、历史消息恢复。
  */
 import { defineStore } from 'pinia'
-import { createSession, fetchAgentStream } from '../api/agent.js'
+import { 
+  createSession, 
+  fetchAgentStream, 
+  listSessions, 
+  getSessionMessages,
+  deleteSession
+} from '../api/agent.js'
 
 export const useChatStore = defineStore('chat', {
   state: () => ({
+    /** 消息历史: { sessionId: [messages] } */
     sessions: {},
+    /** 会话列表元数据 */
+    sessionList: [],
     currentSessionId: null,
     isLoading: false,
     isInitialized: false,
     errorMessage: '',
-    /** 当前执行中的状态提示 (例如: "正在调用搜索工具...") */
     executionStatus: '',
   }),
 
@@ -26,46 +34,73 @@ export const useChatStore = defineStore('chat', {
   },
 
   actions: {
-    async initSession() {
-      if (this.isInitialized && this.currentSessionId) return
+    /**
+     * 加载所有历史会话列表
+     */
+    async loadSessionList() {
       try {
-        const sessionId = await createSession()
-        this.currentSessionId = sessionId
-        this.sessions[sessionId] = []
-        this.isInitialized = true
+        const list = await listSessions()
+        this.sessionList = list
+        // 如果有会话且未选中，默认选中第一个
+        if (list.length > 0 && !this.currentSessionId) {
+          await this.switchSession(list[0].id)
+        }
       } catch (error) {
-        this.errorMessage = `会话初始化失败: ${error.message}`
+        this.errorMessage = '加载会话列表失败'
       }
     },
 
-    async sendMessage(prompt) {
-      if (!this.isInitialized) await this.initSession()
-      if (!this.currentSessionId || !prompt.trim() || this.isLoading) return
+    /**
+     * 切换/进入指定会话
+     */
+    async switchSession(sessionId) {
+      this.currentSessionId = sessionId
+      if (!this.sessions[sessionId]) {
+        try {
+          const messages = await getSessionMessages(sessionId)
+          this.sessions[sessionId] = messages
+        } catch (error) {
+          this.errorMessage = '加载历史消息失败'
+        }
+      }
+    },
 
+    /**
+     * 初始化会话（优先加载列表）
+     */
+    async initSession() {
+      if (this.isInitialized) return
+      await this.loadSessionList()
+      // 如果没有任何会话，则新建一个
+      if (this.sessionList.length === 0) {
+        await this.newSession()
+      }
+      this.isInitialized = true
+    },
+
+    async sendMessage(prompt) {
+      if (!this.currentSessionId) await this.initSession()
       const sessionId = this.currentSessionId
+      
       this.sessions[sessionId].push({ role: 'user', content: prompt })
       this.isLoading = true
-      this.errorMessage = ''
-      this.executionStatus = '' // 重置状态
+      this.executionStatus = ''
 
-      // 创建助手消息占位
+      // 创建助手占位
       this.sessions[sessionId].push({ role: 'assistant', content: '' })
       const assistantIndex = this.sessions[sessionId].length - 1
 
       try {
         await fetchAgentStream(sessionId, prompt, (type, data) => {
           if (type === 'text') {
-            // 清除执行状态，因为开始输出正文了
             this.executionStatus = ''
             this.sessions[sessionId][assistantIndex].content += data
           } 
           else if (type === 'status') {
-            // 更新当前执行状态（工具调用提示）
             this.executionStatus = data
           } 
           else if (type === 'error') {
             this.errorMessage = data
-            this.sessions[sessionId][assistantIndex].content += `\n[系统错误: ${data}]`
           }
         })
       } catch (error) {
@@ -73,13 +108,32 @@ export const useChatStore = defineStore('chat', {
       } finally {
         this.isLoading = false
         this.executionStatus = ''
+        // 刷新列表（更新 updated_at 字样）
+        await this.loadSessionList()
       }
     },
 
     async newSession() {
-      this.isInitialized = false
-      this.currentSessionId = null
-      await this.initSession()
+      try {
+        const sessionId = await createSession()
+        this.currentSessionId = sessionId
+        this.sessions[sessionId] = []
+        await this.loadSessionList()
+      } catch (error) {
+        this.errorMessage = '创建新会话失败'
+      }
     },
+
+    async removeSession(sessionId) {
+      try {
+        await deleteSession(sessionId)
+        if (this.currentSessionId === sessionId) {
+          this.currentSessionId = null
+        }
+        await this.loadSessionList()
+      } catch (error) {
+        this.errorMessage = '删除失败'
+      }
+    }
   },
 })
