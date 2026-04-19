@@ -6,3 +6,6 @@ pydantic-settings
 python-dotenv
 httpx
 ddgs
+tiktoken
+numpy
+elasticsearch>=8.0.0
