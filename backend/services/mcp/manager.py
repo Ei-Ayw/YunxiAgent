@@ -71,6 +71,19 @@ class MCPManager:
         except Exception as e:
             logger.error(f"加载 MCP 配置异常: {str(e)}")
 
+    async def _consume_stderr(self, name: str, stderr: asyncio.StreamReader):
+        """
+        后台消费子进程的 stderr，防止缓冲区写满导致进程卡死，并记录异常日志。
+        """
+        try:
+            while not stderr.at_eof():
+                line = await stderr.readline()
+                if not line:
+                    break
+                logger.warning(f"[MCP:{name}:stderr] {line.decode().strip()}")
+        except Exception as e:
+            logger.debug(f"消费 MCP [{name}] stderr 异常: {e}")
+
     async def _connect_server(self, name: str, config: Dict[str, Any]):
         """
         与单个 MCP Server 建立标准 IO 连接。
@@ -92,6 +105,9 @@ class MCPManager:
             
             pid = process.pid
             logger.info(f"启动 MCP Server [{name}] (PID: {pid})")
+
+            # 启动 stderr 消费协程，防止进程阻塞
+            asyncio.create_task(self._consume_stderr(name, process.stderr))
 
             # 封装客户端
             client = MCPStdioClient(process, name=name)

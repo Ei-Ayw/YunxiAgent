@@ -62,6 +62,8 @@ async def lifespan(app: FastAPI):
         await global_history_retriever.close()
 
 
+from backend.api.middleware import RequestIdMiddleware, GlobalExceptionMiddleware
+
 def create_app() -> FastAPI:
     """
     应用工厂函数。
@@ -72,6 +74,11 @@ def create_app() -> FastAPI:
         version="0.3.0",
         lifespan=lifespan
     )
+
+    # 1. 注册全局异常拦截 (最先注册，最后执行)
+    application.add_middleware(GlobalExceptionMiddleware)
+    # 2. 注册请求 ID 追踪
+    application.add_middleware(RequestIdMiddleware)
 
     # 跨域中间件：从配置读取
     allow_origins = settings.CORS_ORIGINS
