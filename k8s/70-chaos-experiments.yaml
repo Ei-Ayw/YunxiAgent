@@ -1,0 +1,159 @@
+# Chaos Mesh 故障演练 (C-13)
+#
+# 前置安装:
+#   curl -sSL https://mirrors.chaos-mesh.org/v2.7.0/install.sh | bash
+#   或 Helm:
+#   helm install chaos-mesh chaos-mesh/chaos-mesh -n chaos-mesh --create-namespace
+#
+# 实验设计矩阵:
+#   1. PodChaos.pod-kill         : 随机杀 App Pod → 验证 HPA 自动拉起 + PDB 保底
+#   2. NetworkChaos.es-latency    : ES 注入 500ms 延迟 → 验证检索超时降级 (HistoryRetriever fallback)
+#   3. PodChaos.redis-kill        : 杀 Redis Pod → 验证限流/幂等 fail-open + SessionCache 回源 PG
+#   4. StressChaos.app-cpu-burn  : App CPU 100% → 验证 HPA 扩容 + 熔断触发
+#
+# 运行方式:
+#   kubectl apply -f k8s/70-chaos-experiments.yaml      # 定义实验 (不立即执行)
+#   kubectl annotate podchaos/yunxi-pod-kill experiment.chaos-mesh.org/pause=false -n yunxi
+#
+# 或用 Workflow 编排顺序执行
+
+---
+# 1. 随机杀 App Pod (每 5 分钟杀一个)
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: yunxi-pod-kill
+  namespace: yunxi
+spec:
+  action: pod-kill
+  mode: one
+  selector:
+    namespaces:
+      - yunxi
+    labelSelectors:
+      app.kubernetes.io/name: yunxi-agent
+      app.kubernetes.io/component: app
+  scheduler:
+    cron: "@every 5m"
+---
+# 2. ES 网络延迟 500ms ± 100ms
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: yunxi-es-latency
+  namespace: yunxi
+spec:
+  action: delay
+  mode: all
+  selector:
+    namespaces:
+      - yunxi
+    labelSelectors:
+      app.kubernetes.io/name: elasticsearch
+  delay:
+    latency: "500ms"
+    correlation: "0"
+    jitter: "100ms"
+  duration: "10m"
+---
+# 3. 杀 Redis Pod 验证 fail-open
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: yunxi-redis-kill
+  namespace: yunxi
+spec:
+  action: pod-kill
+  mode: all
+  selector:
+    namespaces:
+      - yunxi
+    labelSelectors:
+      app.kubernetes.io/name: redis
+---
+# 4. App CPU 100% 压测 5 分钟，验证 HPA 扩容 + 熔断
+apiVersion: chaos-mesh.org/v1alpha1
+kind: StressChaos
+metadata:
+  name: yunxi-app-cpu-burn
+  namespace: yunxi
+spec:
+  mode: one
+  selector:
+    namespaces:
+      - yunxi
+    labelSelectors:
+      app.kubernetes.io/name: yunxi-agent
+      app.kubernetes.io/component: app
+  stressors:
+    cpu:
+      workers: 2
+      load: 100
+  duration: "5m"
+---
+# 编排 Workflow: 按顺序跑 4 个实验并收集结果
+apiVersion: chaos-mesh.org/v1alpha1
+kind: Workflow
+metadata:
+  name: yunxi-resilience-drill
+  namespace: yunxi
+spec:
+  entry: root
+  templates:
+    - name: root
+      templateType: Serial
+      children:
+        - pod-kill-phase
+        - es-delay-phase
+        - redis-kill-phase
+        - cpu-burn-phase
+
+    - name: pod-kill-phase
+      templateType: PodChaos
+      deadline: "5m"
+      podChaos:
+        action: pod-kill
+        mode: one
+        selector:
+          namespaces: ["yunxi"]
+          labelSelectors:
+            app.kubernetes.io/component: app
+
+    - name: es-delay-phase
+      templateType: NetworkChaos
+      deadline: "10m"
+      networkChaos:
+        action: delay
+        mode: all
+        selector:
+          namespaces: ["yunxi"]
+          labelSelectors:
+            app.kubernetes.io/name: elasticsearch
+        delay:
+          latency: "500ms"
+          jitter: "100ms"
+
+    - name: redis-kill-phase
+      templateType: PodChaos
+      deadline: "3m"
+      podChaos:
+        action: pod-kill
+        mode: all
+        selector:
+          namespaces: ["yunxi"]
+          labelSelectors:
+            app.kubernetes.io/name: redis
+
+    - name: cpu-burn-phase
+      templateType: StressChaos
+      deadline: "5m"
+      stressChaos:
+        mode: one
+        selector:
+          namespaces: ["yunxi"]
+          labelSelectors:
+            app.kubernetes.io/component: app
+        stressors:
+          cpu:
+            workers: 2
+            load: 100
