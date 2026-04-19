@@ -87,6 +87,13 @@ class Settings(BaseSettings):
     KAFKA_CONSUMER_GROUP: str = "yunxi-archive-worker"
     KAFKA_MAX_RETRY: int = 3                           # 消费失败重试次数，超过进入 DLQ
 
+    # OpenTelemetry 配置 (C-7)
+    OTEL_ENABLED: bool = False                         # 未开启时 tracing 为 no-op
+    OTEL_SERVICE_NAME: str = "yunxi-agent"
+    OTEL_ENVIRONMENT: str = "dev"
+    OTEL_EXPORTER_OTLP_ENDPOINT: str = "http://localhost:4317"  # Jaeger OTLP gRPC
+    OTEL_EXPORTER_TYPE: str = "otlp"                   # otlp | console
+
     # 历史记忆检索配置
     MEMORY_CHUNK_SIZE: int = 512          # 文本分块大小 (tokens)
     HISTORY_RETRIEVAL_TOP_K: int = 5      # 最终返回的检索结果数

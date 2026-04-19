@@ -80,6 +80,7 @@ async def lifespan(app: FastAPI):
 
 
 from backend.api.middleware import RequestIdMiddleware, GlobalExceptionMiddleware, CircuitBreakerMiddleware, RateLimitMiddleware, IdempotencyMiddleware
+from backend.core.tracing import setup_tracing
 from prometheus_fastapi_instrumentator import Instrumentator
 
 def create_app() -> FastAPI:
@@ -92,6 +93,9 @@ def create_app() -> FastAPI:
         version="0.3.0",
         lifespan=lifespan
     )
+
+    # OpenTelemetry 追踪 (C-7) —— 必须在路由注册前 instrument
+    setup_tracing(application)
 
     # 0. 注册 Prometheus 监控 (A-13)
     Instrumentator().instrument(application).expose(application, endpoint="/metrics", tags=["监控"])

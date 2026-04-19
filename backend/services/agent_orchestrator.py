@@ -20,11 +20,14 @@ from backend.core.config import settings
 from backend.core.interfaces.base_llm import BaseLLMProvider
 from backend.core.logger import logger
 from backend.core.token_budget import TokenBudget, create_budget_for_model
+from backend.core.tracing import get_tracer
 from backend.services.memory.memory_manager import MemoryManager
 from backend.services.memory.context_assembler import ContextAssembler
 from backend.services.memory.history_retriever import HistoryRetriever
 from backend.services.tool_manager import registry
 from backend.services.skill_manager import skill_manager
+
+_tracer = get_tracer("agent.orchestrator")
 
 
 class AgentOrchestrator:
@@ -47,6 +50,18 @@ class AgentOrchestrator:
         logger.info("Agent 编排器 v2.0 初始化完成 (三层记忆 + Token 预算)")
 
     async def handle_chat_stream(
+        self, session_id: str, prompt: str, **kwargs
+    ) -> AsyncGenerator[str, None]:
+        # OTel: 用一个 root span 覆盖整轮对话，子调用自动挂在下面
+        with _tracer.start_as_current_span("agent.chat_stream") as span:
+            span.set_attribute("session.id", session_id[:8])
+            span.set_attribute("llm.model", kwargs.get("model", settings.DEFAULT_MODEL))
+            span.set_attribute("prompt.length", len(prompt))
+
+            async for chunk in self._do_handle_chat_stream(session_id, prompt, **kwargs):
+                yield chunk
+
+    async def _do_handle_chat_stream(
         self, session_id: str, prompt: str, **kwargs
     ) -> AsyncGenerator[str, None]:
         # 0. 获取用户信息并创建 Token 预算

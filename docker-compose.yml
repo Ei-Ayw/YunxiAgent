@@ -160,6 +160,24 @@ services:
     restart: unless-stopped
 
   # ================================================================
+  # Jaeger: 分布式追踪 (C-7, all-in-one 模式)
+  # UI: http://localhost:16686
+  # OTLP 接收端: gRPC 4317 / HTTP 4318
+  # 开发用 all-in-one；生产改为 collector + storage 分离拓扑
+  # ================================================================
+  jaeger:
+    image: jaegertracing/all-in-one:1.62
+    container_name: yunxi-jaeger
+    ports:
+      - "16686:16686"   # UI
+      - "4317:4317"     # OTLP gRPC
+      - "4318:4318"     # OTLP HTTP
+      - "14250:14250"   # Jaeger gRPC
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    restart: unless-stopped
+
+  # ================================================================
   # Redis Cluster: 3 主 3 从拓扑 (profiles: cluster)
   # 启用: docker compose --profile cluster up -d
   # 客户端连接: redis://127.0.0.1:7001,127.0.0.1:7002,... (任一节点发现拓扑)
