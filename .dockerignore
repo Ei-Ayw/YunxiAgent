@@ -1,0 +1,47 @@
+# 仅保留镜像需要的内容，避免 context 过大 / 密钥泄漏
+
+# VCS
+.git
+.gitignore
+.gitattributes
+
+# Python
+__pycache__
+*.py[cod]
+*.egg-info
+dist
+build
+.venv
+venv
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# IDE
+.idea
+.vscode
+*.swp
+
+# 秘钥与本地状态 (严禁进镜像)
+.env
+.env.*
+.claude
+data
+backend/data
+
+# 前端产物
+frontend/node_modules
+frontend/dist
+
+# 基础设施/文档 (运行时不需要)
+docs
+tests
+grafana
+prometheus
+docker-compose.yml
+*.md
+"Claude Code MCP 机制.txt"
+
+# OS
+.DS_Store
+Thumbs.db
