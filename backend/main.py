@@ -34,12 +34,15 @@ from contextlib import asynccontextmanager
 from backend.services.mcp.manager import mcp_manager
 from backend.services.skill_manager import skill_manager
 
+from backend.services.memory.database import db
 from backend.api.dependencies import initialize_global_dependencies, global_history_retriever
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # --- 启动阶段 ---
     logger.info("正在执行异步初始化任务...")
+    # 0. 初始化数据库
+    await db.initialize_tables()
     # 1. 初始化核心依赖 (工具发现、LLM、三层记忆系统)
     await initialize_global_dependencies()
     # 2. 初始化 MCP 连接 & 映射工具
@@ -52,6 +55,8 @@ async def lifespan(app: FastAPI):
     # --- 停止阶段 ---
     logger.info("正在关闭服务连接...")
     await mcp_manager.stop_all()
+    # 关闭数据库连接
+    await db.close()
     # 关闭 ES 连接
     if global_history_retriever:
         await global_history_retriever.close()
@@ -60,11 +65,6 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     """
     应用工厂函数。
-
-    使用工厂模式初始化 FastAPI 实例，便于后续扩展
-    （如引入认证中间件、注册更多路由模块等）。
-
-    :return: 配置完成的 FastAPI 应用实例
     """
     application = FastAPI(
         title="YunxiAgent Backend",
@@ -73,11 +73,19 @@ def create_app() -> FastAPI:
         lifespan=lifespan
     )
 
-    # 跨域中间件（开发阶段允许所有源访问，生产环境应收紧 allow_origins）
+    # 跨域中间件：从配置读取
+    allow_origins = settings.CORS_ORIGINS
+    allow_credentials = True
+    
+    # 解决 '*' 与 credentials=True 的互斥问题
+    if "*" in allow_origins:
+        allow_credentials = False
+        logger.warning("CORS 探测到 '*'，已自动关闭 allow_credentials 以保证兼容性")
+
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
+        allow_origins=allow_origins,
+        allow_credentials=allow_credentials,
         allow_methods=["*"],
         allow_headers=["*"],
     )

@@ -1,135 +1,105 @@
 """
 模块: database
 
-功能描述: 自研 SQLite 持久化存储引擎。
-负责管理项目数据目录下的数据库初始化、连接与基础 CRUD 操作。
+功能描述: 异步 SQLite 数据库管理。
+采用 aiosqlite 实现异步访问，开启 WAL (Write-Ahead Logging) 模式以提升并发读写性能。
 """
-import sqlite3
+import aiosqlite
 import os
-import json
-from datetime import datetime
+from typing import List, Dict, Any, Optional
 from backend.core.config import settings
 from backend.core.logger import logger
 
-
 class Database:
     """
-    SQLite 数据库抽象管理。
+    异步数据库操作类。
     """
+    def __init__(self, db_path: str = None):
+        if not db_path:
+            db_path = os.path.join(settings.DATA_DIR, "yunxi_agent.db")
+        self.db_path = db_path
+        self._conn: Optional[aiosqlite.Connection] = None
 
-    def __init__(self):
-        # 确保数据目录存在
-        self.data_dir = settings.DATA_DIR
-        os.makedirs(self.data_dir, exist_ok=True)
+    async def get_connection(self) -> aiosqlite.Connection:
+        """
+        获取数据库连接，并进行基础配置（如 WAL）。
+        """
+        if self._conn is None:
+            os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+            self._conn = await aiosqlite.connect(self.db_path)
+            # 设置行工厂为 Row，方便通过列名访问
+            self._conn.row_factory = aiosqlite.Row
+            
+            await self._conn.execute("PRAGMA journal_mode=WAL")
+            await self._conn.execute("PRAGMA busy_timeout=5000")
+            await self._conn.execute("PRAGMA foreign_keys=ON")
+            
+            logger.info(f"SQLite 异步数据库初始化完成 (WAL 模式): {self.db_path}")
         
-        self.db_path = os.path.join(self.data_dir, "yunxi_agent.db")
-        self._init_db()
+        return self._conn
 
-    def _get_connection(self):
-        """获取数据库连接，设置 row_factory 为 Row 以支持字典访问"""
-        conn = sqlite3.connect(self.db_path, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        return conn
+    async def execute(self, sql: str, params: tuple = ()) -> None:
+        """执行写操作"""
+        conn = await self.get_connection()
+        await conn.execute(sql, params)
+        await conn.commit()
 
-    def _init_db(self):
-        """初始化表结构"""
-        conn = self._get_connection()
-        cursor = conn.cursor()
+    async def fetch_all(self, sql: str, params: tuple = ()) -> List[aiosqlite.Row]:
+        """查询多行"""
+        conn = await self.get_connection()
+        async with conn.execute(sql, params) as cursor:
+            return await cursor.fetchall()
 
-        # 1. 用户表 (存储个性化资料与配置)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS users (
+    async def fetch_one(self, sql: str, params: tuple = ()) -> Optional[aiosqlite.Row]:
+        """查询单行"""
+        conn = await self.get_connection()
+        async with conn.execute(sql, params) as cursor:
+            return await cursor.fetchone()
+
+    async def initialize_tables(self):
+        """初始化核心数据表"""
+        # 复用 execute 逻辑
+        commands = [
+            """CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 username TEXT NOT NULL,
                 avatar_path TEXT,
-                config_json TEXT, -- 存储加密后的 API Key, 偏好模型等
+                preferred_model TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-
-        # 创建默认用户
-        cursor.execute("SELECT id FROM users WHERE id = 'guest_user'")
-        if not cursor.fetchone():
-            cursor.execute(
-                "INSERT INTO users (id, username) VALUES ('guest_user', '访客用户')"
-            )
-
-        # 2. 会话表 (保持原有结构)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS sessions (
+            )""",
+            """CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
-                user_id TEXT DEFAULT 'guest_user',
-                name TEXT,
+                user_id TEXT NOT NULL,
+                title TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
-            )
-        """)
-
-        # 3. 消息历史表 (支持存储 JSON 格式的 tool_calls)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS messages (
+            )""",
+            """CREATE TABLE IF NOT EXISTS messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 session_id TEXT NOT NULL,
                 role TEXT NOT NULL,
                 content TEXT,
                 tool_calls TEXT,
                 tool_call_id TEXT,
+                name TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (session_id) REFERENCES sessions (id) ON DELETE CASCADE
-            )
-        """)
+            )"""
+        ]
+        conn = await self.get_connection()
+        for cmd in commands:
+            await conn.execute(cmd)
+        await conn.commit()
+        logger.info("核心数据表初始化校验通过")
 
-        # 4. 会话压缩摘要缓存表 (Auto Compact 使用)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS session_summaries (
-                session_id TEXT PRIMARY KEY,
-                summary_text TEXT NOT NULL,
-                topic TEXT,
-                time_range TEXT,
-                message_count INTEGER DEFAULT 0,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (session_id) REFERENCES sessions (id) ON DELETE CASCADE
-            )
-        """)
-
-        conn.commit()
-        conn.close()
-        logger.info(f"SQLite 数据库初始化完成: {self.db_path}")
-
-    def execute(self, query: str, params: tuple = ()):
-        """执行写操作"""
-        conn = self._get_connection()
-        try:
-            cursor = conn.cursor()
-            cursor.execute(query, params)
-            conn.commit()
-            return cursor
-        finally:
-            conn.close()
-
-    def fetch_all(self, query: str, params: tuple = ()):
-        """执行查询操作"""
-        conn = self._get_connection()
-        try:
-            cursor = conn.cursor()
-            cursor.execute(query, params)
-            return [dict(row) for row in cursor.fetchall()]
-        finally:
-            conn.close()
-
-    def fetch_one(self, query: str, params: tuple = ()):
-        """执行单行查询"""
-        conn = self._get_connection()
-        try:
-            cursor = conn.cursor()
-            cursor.execute(query, params)
-            row = cursor.fetchone()
-            return dict(row) if row else None
-        finally:
-            conn.close()
+    async def close(self):
+        """关闭连接"""
+        if self._conn:
+            await self._conn.close()
+            self._conn = None
+            logger.info("数据库连接已关闭")
 
 
-# 全局数据库实例
+# 全局单例
 db = Database()

@@ -6,6 +6,7 @@ pydantic-settings
 python-dotenv
 httpx
 ddgs
+aiosqlite
 tiktoken
 numpy
 elasticsearch>=8.0.0

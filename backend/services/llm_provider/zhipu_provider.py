@@ -2,8 +2,7 @@
 模块: zhipu_provider
 
 功能描述: 智谱大模型（GLM 系列）的 LLM 提供商实现。
-继承 BaseLLMProvider 抽象基类，封装了智谱 SDK 的流式调用逻辑，
-支持 Function Calling (工具调用) 与增量流式解析。
+无状态化重构：推荐直接在 chat_stream 中通过 kwargs 传递 tools。
 """
 import asyncio
 import json
@@ -17,8 +16,6 @@ from backend.core.logger import logger
 class ZhipuLLMProvider(BaseLLMProvider):
     """
     智谱大模型的具体实现类。
-
-    支持文本流式输出与工具调用指令解析。
     """
 
     def __init__(self, api_key: str, default_model: str = "glm-4.7-flash"):
@@ -27,29 +24,28 @@ class ZhipuLLMProvider(BaseLLMProvider):
         """
         self.client = ZhipuAI(api_key=api_key)
         self.default_model = default_model
-        self.tools: List[Dict[str, Any]] = []
+        self._legacy_tools: List[Dict[str, Any]] = []
         logger.info(f"智谱 LLM 提供商初始化完成，默认模型: {default_model}")
 
     def bind_tools(self, tools: List[Dict[str, Any]]) -> None:
         """
-        将工具定义列表绑定到提供商。
+        [不推荐] 绑定工具。仅为兼容旧版。
         """
-        self.tools = tools
+        self._legacy_tools = tools
 
     async def chat_stream(
         self, messages: List[Dict[str, str]], **kwargs
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """
-        异步流式对话接口。
-
-        不仅产出文本块，还会识别并提取 tool_calls。
-        返回格式:
-        - {"type": "text", "content": "..."}
-        - {"type": "tool_call", "tool_calls": [...]}
+        异步流式对话接口 (无状态化支持)。
         """
         model = kwargs.get("model", self.default_model)
         temperature = kwargs.get("temperature", 0.7)
         max_tokens = kwargs.get("max_tokens", 4096)
+        
+        # 优先使用 kwargs 中的 tools，实现无状态化
+        tools = kwargs.get("tools") or self._legacy_tools
+        tool_choice = kwargs.get("tool_choice", "auto") if tools else None
 
         # 准备 API 调用参数
         params = {
@@ -60,20 +56,16 @@ class ZhipuLLMProvider(BaseLLMProvider):
             "max_tokens": max_tokens,
         }
 
-        # 如果绑定了工具，则传入 tools 参数
-        if self.tools:
-            params["tools"] = self.tools
-            params["tool_choice"] = "auto"
+        if tools:
+            params["tools"] = tools
+            params["tool_choice"] = tool_choice
 
         try:
-            # 智谱 SDK 的 stream 调用是同步阻塞的，需在线程池中执行迭代
             def _get_response():
                 return self.client.chat.completions.create(**params)
 
             response = await asyncio.to_thread(_get_response)
 
-            # 用于累积工具调用的缓冲区 (智谱在流中会逐块返回参数)
-            # tool_call_id -> {name, arguments_str}
             tool_calls_buffer = {}
 
             for chunk in response:
@@ -86,7 +78,7 @@ class ZhipuLLMProvider(BaseLLMProvider):
                 if delta.content:
                     yield {"type": "text", "content": delta.content}
                 
-                # 情况 2: 工具调用 (Function Calling)
+                # 情况 2: 工具调用
                 if hasattr(delta, "tool_calls") and delta.tool_calls:
                     for tc in delta.tool_calls:
                         idx = tc.index
@@ -99,9 +91,7 @@ class ZhipuLLMProvider(BaseLLMProvider):
                         if tc.function.arguments:
                             tool_calls_buffer[idx]["arguments"] += tc.function.arguments
 
-            # 如果存在工具调用，在流结束前统一产出结果
             if tool_calls_buffer:
-                # 将缓冲区转化为最终结构
                 final_tool_calls = []
                 for idx in sorted(tool_calls_buffer.keys()):
                     final_tool_calls.append({

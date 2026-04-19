@@ -91,7 +91,10 @@ class AgentOrchestrator:
                     user_id=user_id,
                     budget=budget,
                 )
-
+            
+            # 5. 获取当前可用工具定义 (无状态传递)
+            tools_def = registry.get_tools_metadata()
+            
             logger.info(f"会话 {session_id[:8]} 第 {current_turn} 轮推理开始...")
 
             assistant_text_accumulator = ""
@@ -101,7 +104,11 @@ class AgentOrchestrator:
             try:
                 # 记录 LLM 开始时间
                 llm_start = time.perf_counter()
-                async for chunk in self.llm.chat_stream(messages=messages, **kwargs):
+                async for chunk in self.llm.chat_stream(
+                    messages=messages, 
+                    tools=tools_def if tools_def else None,
+                    **kwargs
+                ):
                     if not first_token_time:
                         first_token_time = time.perf_counter()
                     

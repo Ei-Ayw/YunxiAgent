@@ -21,21 +21,19 @@ class BaseLLMProvider(ABC):
     @abstractmethod
     async def chat_stream(
         self, messages: List[Dict[str, str]], **kwargs
-    ) -> AsyncGenerator[str, None]:
+    ) -> AsyncGenerator[Dict[str, Any], None]:
         """
         流式对话接口。
 
-        :param messages: 标准化格式的会话历史，如 [{'role': 'user', 'content': 'hello'}, ...]
-        :param kwargs: 其他模型参数（如 max_tokens, temperature 等）
-        :return: 异步生成器，逐块产出文本内容（chunk）
+        :param messages: 标准化格式的会话历史
+        :param kwargs: 包含模型参数 (model, temperature) 及工具定义 (tools)
+        :return: 异步生成器，产出文本或工具调用指令
         """
         pass
 
-    @abstractmethod
     def bind_tools(self, tools: List[Any]) -> None:
         """
-        绑定供模型决策使用的工具列表（Tool Calling）。
-
-        :param tools: 工具对象列表，每个工具应实现 BaseTool 接口
+        [可选/不推荐] 绑定工具定义。
+        推荐在 chat_stream 的 kwargs 中直接传入 tools 参数以实现无状态化。
         """
         pass

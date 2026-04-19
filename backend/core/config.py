@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
     LOG_DIR: str = "data/logs"
 
+    # 安全配置
+    CORS_ORIGINS: list[str] = ["*"]
+
     # 联网搜索 Provider 触发顺序（逗号分隔，主源在前）
     SEARCH_PROVIDERS_ORDER: str = "ddg,searx"
     # SearX 公共实例列表（分号分隔），按顺序尝试直至成功；公共实例波动较大，建议自托管覆盖
