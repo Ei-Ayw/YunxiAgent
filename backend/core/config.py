@@ -72,6 +72,11 @@ class Settings(BaseSettings):
     RATE_LIMIT_WINDOW_SEC: int = 60                    # 滑动窗口秒数
     RATE_LIMIT_PATHS: str = "/api/v1/chat"             # 保护路径前缀，逗号分隔
 
+    # 幂等配置 (B-9)
+    IDEMPOTENCY_ENABLED: bool = True
+    IDEMPOTENCY_TTL_SEC: int = 300                     # 响应快照缓存时长 (5 分钟)
+    IDEMPOTENCY_INFLIGHT_TTL: int = 30                 # in-flight 锁时长
+
     # 历史记忆检索配置
     MEMORY_CHUNK_SIZE: int = 512          # 文本分块大小 (tokens)
     HISTORY_RETRIEVAL_TOP_K: int = 5      # 最终返回的检索结果数

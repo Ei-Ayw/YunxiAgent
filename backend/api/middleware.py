@@ -6,9 +6,11 @@
 - GlobalExceptionMiddleware: 未捕获异常统一包装为 500 JSON。
 - CircuitBreakerMiddleware: 简单熔断器，当 500 错误过高时暂时拒绝请求以保护下游。
 - RateLimitMiddleware: Redis 滑动窗口限流 (B-8)。
+- IdempotencyMiddleware: Idempotency-Key 请求去重 (B-9)。
 """
 import uuid
 import time
+import json
 import asyncio
 from typing import Dict, Any, Tuple
 from fastapi import Request, Response
@@ -170,3 +172,115 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             response.headers["X-RateLimit-Limit"] = str(self.limit)
             response.headers["X-RateLimit-Remaining"] = str(remaining)
         return response
+
+
+class IdempotencyMiddleware(BaseHTTPMiddleware):
+    """
+    请求幂等中间件 (B-9)。
+
+    生效条件 (全部满足):
+    1. 请求方法为 POST / PUT / PATCH / DELETE
+    2. 请求头包含 Idempotency-Key
+    3. 非流式响应（SSE 不可重放，跳过）
+
+    流程:
+    - 命中缓存 → 直接重放，加 Idempotent-Replayed: true
+    - in-flight 并发 → 返回 409
+    - 新请求 → 执行后缓存 2xx 响应
+    """
+
+    MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+    def __init__(
+        self,
+        app,
+        ttl_sec: int = 300,
+        inflight_ttl: int = 30,
+    ):
+        super().__init__(app)
+        self.ttl_sec = ttl_sec
+        self.inflight_ttl = inflight_ttl
+
+    async def dispatch(self, request: Request, call_next):
+        # 方法过滤
+        if request.method not in self.MUTATING_METHODS:
+            return await call_next(request)
+
+        # 头部过滤
+        client_key = request.headers.get("Idempotency-Key")
+        if not client_key:
+            return await call_next(request)
+
+        # 按用户 / IP 隔离，避免跨身份撞 key
+        identity = request.headers.get("X-User-Id") or (
+            request.client.host if request.client else "unknown"
+        )
+        cache_key = f"idempotency:{identity}:{request.method}:{request.url.path}:{client_key}"
+
+        from backend.api.idempotency import idempotency_store
+
+        # 1. 查缓存
+        cached = await idempotency_store.get(cache_key)
+        if cached:
+            headers = cached.get("headers", {})
+            headers["Idempotent-Replayed"] = "true"
+            return Response(
+                content=cached.get("body", ""),
+                status_code=cached.get("status_code", 200),
+                headers=headers,
+                media_type=headers.get("content-type"),
+            )
+
+        # 2. in-flight 锁，防并发同 key 重复执行
+        locked = await idempotency_store.try_lock(cache_key, self.inflight_ttl)
+        if not locked:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "status": "error",
+                    "message": "Duplicate request in flight, please retry after previous finishes",
+                },
+            )
+
+        try:
+            response = await call_next(request)
+
+            # 3. 流式响应不缓存
+            content_type = response.headers.get("content-type", "")
+            if "text/event-stream" in content_type:
+                return response
+
+            # 4. 仅缓存 2xx
+            if not (200 <= response.status_code < 300):
+                return response
+
+            # 5. 收集 body，回放给客户端 + 写缓存
+            body_chunks = []
+            async for chunk in response.body_iterator:
+                body_chunks.append(chunk)
+            body_bytes = b"".join(body_chunks)
+
+            try:
+                body_text = body_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                # 二进制响应不缓存
+                return Response(
+                    content=body_bytes,
+                    status_code=response.status_code,
+                    headers=dict(response.headers),
+                )
+
+            snapshot = {
+                "status_code": response.status_code,
+                "headers": {k: v for k, v in response.headers.items() if k.lower() != "content-length"},
+                "body": body_text,
+            }
+            await idempotency_store.set(cache_key, snapshot, self.ttl_sec)
+
+            return Response(
+                content=body_bytes,
+                status_code=response.status_code,
+                headers=dict(response.headers),
+            )
+        finally:
+            await idempotency_store.unlock(cache_key)

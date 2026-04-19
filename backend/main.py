@@ -62,6 +62,9 @@ async def lifespan(app: FastAPI):
     # 关闭限流器 Redis 连接 (B-8)
     from backend.api.rate_limiter import rate_limiter
     await rate_limiter.close()
+    # 关闭幂等存储 Redis 连接 (B-9)
+    from backend.api.idempotency import idempotency_store
+    await idempotency_store.close()
     # 关闭 Redis 缓存
     await session_cache.close()
     # 关闭数据库连接
@@ -71,7 +74,7 @@ async def lifespan(app: FastAPI):
         await global_history_retriever.close()
 
 
-from backend.api.middleware import RequestIdMiddleware, GlobalExceptionMiddleware, CircuitBreakerMiddleware, RateLimitMiddleware
+from backend.api.middleware import RequestIdMiddleware, GlobalExceptionMiddleware, CircuitBreakerMiddleware, RateLimitMiddleware, IdempotencyMiddleware
 from prometheus_fastapi_instrumentator import Instrumentator
 
 def create_app() -> FastAPI:
@@ -90,7 +93,14 @@ def create_app() -> FastAPI:
 
     # 1. 注册全局异常拦截
     application.add_middleware(GlobalExceptionMiddleware)
-    # 2. 注册限流中间件 (B-8) —— 挂在熔断之内，使 429 不计入熔断失败
+    # 2. 注册幂等中间件 (B-9) —— 挂在异常内侧，仅缓存 2xx；异常由 GE 兜底
+    if settings.IDEMPOTENCY_ENABLED:
+        application.add_middleware(
+            IdempotencyMiddleware,
+            ttl_sec=settings.IDEMPOTENCY_TTL_SEC,
+            inflight_ttl=settings.IDEMPOTENCY_INFLIGHT_TTL,
+        )
+    # 3. 注册限流中间件 (B-8) —— 挂在熔断之内，使 429 不计入熔断失败
     if settings.RATE_LIMIT_ENABLED:
         application.add_middleware(
             RateLimitMiddleware,
@@ -98,9 +108,9 @@ def create_app() -> FastAPI:
             window_sec=settings.RATE_LIMIT_WINDOW_SEC,
             protected_prefixes=tuple(settings.RATE_LIMIT_PATHS.split(",")),
         )
-    # 3. 注册熔断降级 (B-10)
+    # 4. 注册熔断降级 (B-10)
     application.add_middleware(CircuitBreakerMiddleware)
-    # 4. 注册请求 ID 追踪
+    # 5. 注册请求 ID 追踪
     application.add_middleware(RequestIdMiddleware)
 
     # 跨域中间件：从配置读取
