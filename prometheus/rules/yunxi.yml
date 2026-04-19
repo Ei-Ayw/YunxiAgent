@@ -1,0 +1,74 @@
+# YunxiAgent 告警规则集 (C-10)
+#
+# 阈值说明:
+# - http_request_duration P99 > 3s 5 分钟：延迟严重超标
+# - 5xx 错误率 > 1% 5 分钟：主链路不稳
+# - 429 / 503 激增：上游限流 / 下游熔断
+# - App scrape down 1 分钟：进程不可用
+
+groups:
+  - name: yunxi-http-red
+    interval: 30s
+    rules:
+      - alert: YunxiHighLatencyP99
+        expr: histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{job="yunxi-agent-backend"}[5m])) by (le)) > 3
+        for: 5m
+        labels:
+          severity: warning
+          service: yunxi-agent
+        annotations:
+          summary: "P99 延迟 > 3s"
+          description: "YunxiAgent P99 延迟持续 5 分钟超过 3 秒 (当前: {{ $value | humanizeDuration }})"
+
+      - alert: YunxiHighErrorRate
+        expr: sum(rate(http_requests_total{job="yunxi-agent-backend",status=~"5.."}[5m])) / sum(rate(http_requests_total{job="yunxi-agent-backend"}[5m])) > 0.01
+        for: 5m
+        labels:
+          severity: critical
+          service: yunxi-agent
+        annotations:
+          summary: "5xx 错误率 > 1%"
+          description: "YunxiAgent 5xx 错误率 {{ $value | humanizePercentage }} 持续 5 分钟"
+
+      - alert: YunxiRateLimitSpike
+        expr: sum(rate(http_requests_total{job="yunxi-agent-backend",status="429"}[5m])) > 5
+        for: 5m
+        labels:
+          severity: warning
+          service: yunxi-agent
+        annotations:
+          summary: "限流触发激增"
+          description: "/api/v1/chat 限流 429 速率 {{ $value }} req/s，可能遭受恶意刷量或容量不足"
+
+      - alert: YunxiCircuitBreakerOpen
+        expr: sum(increase(http_requests_total{job="yunxi-agent-backend",status="503"}[5m])) > 20
+        for: 2m
+        labels:
+          severity: critical
+          service: yunxi-agent
+        annotations:
+          summary: "熔断器 OPEN"
+          description: "5 分钟内 503 响应数 {{ $value }}，熔断器已进入 OPEN 状态"
+
+  - name: yunxi-infra
+    interval: 30s
+    rules:
+      - alert: YunxiAppDown
+        expr: up{job="yunxi-agent-backend"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: yunxi-agent
+        annotations:
+          summary: "YunxiAgent App 不可达"
+          description: "Prometheus 连续 1 分钟无法抓取 /metrics，进程可能崩溃或网络故障"
+
+      - alert: YunxiPrometheusStuck
+        expr: prometheus_tsdb_head_series > 1000000
+        for: 10m
+        labels:
+          severity: warning
+          service: prometheus
+        annotations:
+          summary: "Prometheus TSDB 序列数膨胀"
+          description: "Head series 超过 100 万 ({{ $value }})，可能存在高基数标签"
