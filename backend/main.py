@@ -63,6 +63,7 @@ async def lifespan(app: FastAPI):
 
 
 from backend.api.middleware import RequestIdMiddleware, GlobalExceptionMiddleware
+from prometheus_fastapi_instrumentator import Instrumentator
 
 def create_app() -> FastAPI:
     """
@@ -74,6 +75,9 @@ def create_app() -> FastAPI:
         version="0.3.0",
         lifespan=lifespan
     )
+
+    # 0. 注册 Prometheus 监控 (A-13)
+    Instrumentator().instrument(application).expose(application, endpoint="/metrics", tags=["监控"])
 
     # 1. 注册全局异常拦截 (最先注册，最后执行)
     application.add_middleware(GlobalExceptionMiddleware)
