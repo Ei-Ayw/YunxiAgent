@@ -2,12 +2,15 @@
 模块: middleware
 
 功能描述: FastAPI 中间件增强。
-- CircuitBreakerMiddleware: 简单熔断器，当 500 错误过高时，暂时拒绝请求以保护下游。
+- RequestIdMiddleware: 注入 X-Request-Id，打通全链路 trace。
+- GlobalExceptionMiddleware: 未捕获异常统一包装为 500 JSON。
+- CircuitBreakerMiddleware: 简单熔断器，当 500 错误过高时暂时拒绝请求以保护下游。
+- RateLimitMiddleware: Redis 滑动窗口限流 (B-8)。
 """
 import uuid
 import time
 import asyncio
-from typing import Dict, Any
+from typing import Dict, Any, Tuple
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi.responses import JSONResponse
@@ -101,3 +104,69 @@ class CircuitBreakerMiddleware(BaseHTTPMiddleware):
             logger.info("系统调用成功，熔断器重置为 CLOSED")
         self.failure_count = 0
         self.state = "CLOSED"
+
+
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    """
+    基于 Redis 滑动窗口的限流中间件 (B-8)。
+
+    Key 策略: X-User-Id header 优先，客户端 IP 兜底。
+    仅拦截 protected_prefixes 指定的路径；读接口默认不限流。
+    """
+
+    def __init__(
+        self,
+        app,
+        limit: int = 60,
+        window_sec: int = 60,
+        protected_prefixes: Tuple[str, ...] = ("/api/v1/chat",),
+    ):
+        super().__init__(app)
+        self.limit = limit
+        self.window_sec = window_sec
+        self.protected_prefixes = tuple(p.strip() for p in protected_prefixes if p.strip())
+
+    async def dispatch(self, request: Request, call_next):
+        # 仅保护配置的路径前缀
+        path = request.url.path
+        if not any(path.startswith(p) for p in self.protected_prefixes):
+            return await call_next(request)
+
+        # 取限流标识
+        user_id = request.headers.get("X-User-Id")
+        if user_id:
+            identifier = f"uid:{user_id}"
+        else:
+            client_ip = request.client.host if request.client else "unknown"
+            identifier = f"ip:{client_ip}"
+
+        # 延迟导入避免循环
+        from backend.api.rate_limiter import rate_limiter
+        allowed, remaining = await rate_limiter.check(
+            identifier, self.limit, self.window_sec
+        )
+
+        if not allowed:
+            request_id = getattr(request.state, "request_id", "unknown")
+            logger.warning(
+                f"[{request_id}] 限流触发: {identifier} 达 {self.limit}/{self.window_sec}s"
+            )
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "status": "error",
+                    "message": "Rate limit exceeded",
+                    "retry_after": self.window_sec,
+                },
+                headers={
+                    "Retry-After": str(self.window_sec),
+                    "X-RateLimit-Limit": str(self.limit),
+                    "X-RateLimit-Remaining": "0",
+                },
+            )
+
+        response = await call_next(request)
+        if remaining >= 0:
+            response.headers["X-RateLimit-Limit"] = str(self.limit)
+            response.headers["X-RateLimit-Remaining"] = str(remaining)
+        return response

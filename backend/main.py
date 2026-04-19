@@ -59,6 +59,9 @@ async def lifespan(app: FastAPI):
     await mcp_manager.stop_all()
     # 关闭全局缓存
     await global_cache.close()
+    # 关闭限流器 Redis 连接 (B-8)
+    from backend.api.rate_limiter import rate_limiter
+    await rate_limiter.close()
     # 关闭 Redis 缓存
     await session_cache.close()
     # 关闭数据库连接
@@ -68,7 +71,7 @@ async def lifespan(app: FastAPI):
         await global_history_retriever.close()
 
 
-from backend.api.middleware import RequestIdMiddleware, GlobalExceptionMiddleware, CircuitBreakerMiddleware
+from backend.api.middleware import RequestIdMiddleware, GlobalExceptionMiddleware, CircuitBreakerMiddleware, RateLimitMiddleware
 from prometheus_fastapi_instrumentator import Instrumentator
 
 def create_app() -> FastAPI:
@@ -87,9 +90,17 @@ def create_app() -> FastAPI:
 
     # 1. 注册全局异常拦截
     application.add_middleware(GlobalExceptionMiddleware)
-    # 2. 注册熔断降级 (B-10)
+    # 2. 注册限流中间件 (B-8) —— 挂在熔断之内，使 429 不计入熔断失败
+    if settings.RATE_LIMIT_ENABLED:
+        application.add_middleware(
+            RateLimitMiddleware,
+            limit=settings.RATE_LIMIT_PER_MINUTE,
+            window_sec=settings.RATE_LIMIT_WINDOW_SEC,
+            protected_prefixes=tuple(settings.RATE_LIMIT_PATHS.split(",")),
+        )
+    # 3. 注册熔断降级 (B-10)
     application.add_middleware(CircuitBreakerMiddleware)
-    # 3. 注册请求 ID 追踪
+    # 4. 注册请求 ID 追踪
     application.add_middleware(RequestIdMiddleware)
 
     # 跨域中间件：从配置读取

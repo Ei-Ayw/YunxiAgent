@@ -66,6 +66,12 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     SESSION_CACHE_TTL: int = 3600  # 活跃会话缓存 1 小时
 
+    # 限流配置 (B-8)
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_PER_MINUTE: int = 60                    # 每分钟最大请求数
+    RATE_LIMIT_WINDOW_SEC: int = 60                    # 滑动窗口秒数
+    RATE_LIMIT_PATHS: str = "/api/v1/chat"             # 保护路径前缀，逗号分隔
+
     # 历史记忆检索配置
     MEMORY_CHUNK_SIZE: int = 512          # 文本分块大小 (tokens)
     HISTORY_RETRIEVAL_TOP_K: int = 5      # 最终返回的检索结果数
