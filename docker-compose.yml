@@ -1,9 +1,20 @@
 # YunxiAgent 基础设施编排
-# 当前阶段: Elasticsearch 单节点 (历史记忆存储)
-# 启动: docker compose up -d
+#
+# 默认启动 (开发环境):
+#   docker compose up -d
+#   → elasticsearch + redis (standalone) + postgres
+#
+# 启用 Redis Cluster (生产级拓扑演示):
+#   docker compose --profile cluster up -d
+#   → 增加 6 节点 Redis Cluster (3 主 3 从) + cluster 初始化服务
+#
+# 数据卷统一挂载到 D:/dockervolume/<service> 物理路径，方便备份与清理。
 # 停止: docker compose down
 
 services:
+  # ================================================================
+  # Elasticsearch: 历史记忆库 (BM25 + 向量检索)
+  # ================================================================
   elasticsearch:
     image: elasticsearch:8.17.0
     container_name: yunxi-es
@@ -18,7 +29,6 @@ services:
       - "9200:9200"
       - "9300:9300"
     volumes:
-      # 迁移: 将数据从 C 盘虚拟磁盘迁移到 D 盘物理路径
       - D:/dockervolume/elasticsearch:/usr/share/elasticsearch/data
     ulimits:
       memlock:
@@ -32,6 +42,9 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  # ================================================================
+  # Redis standalone: 开发默认使用 (简单、低资源)
+  # ================================================================
   redis:
     image: redis:7.2-alpine
     container_name: yunxi-redis
@@ -39,9 +52,12 @@ services:
       - "6379:6379"
     volumes:
       - D:/dockervolume/redis:/data
-    command: redis-server --save 60 1 --loglevel warning
+    command: redis-server --save 60 1 --loglevel warning --appendonly yes
     restart: unless-stopped
 
+  # ================================================================
+  # PostgreSQL: 主持久化存储 (B-4)
+  # ================================================================
   postgres:
     image: postgres:16-alpine
     container_name: yunxi-postgres
@@ -53,6 +69,172 @@ services:
       - "5432:5432"
     volumes:
       - D:/dockervolume/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U yunxi -d yunxi_agent"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
 
-# 移除顶层 volumes 定义，改用本地路径挂载
+  # ================================================================
+  # Redis Cluster: 3 主 3 从拓扑 (profiles: cluster)
+  # 启用: docker compose --profile cluster up -d
+  # 客户端连接: redis://127.0.0.1:7001,127.0.0.1:7002,... (任一节点发现拓扑)
+  # ================================================================
+  redis-node-1:
+    profiles: ["cluster"]
+    image: redis:7.2-alpine
+    container_name: yunxi-redis-1
+    command: >
+      redis-server
+      --port 7001
+      --cluster-enabled yes
+      --cluster-config-file /data/nodes.conf
+      --cluster-node-timeout 5000
+      --cluster-announce-ip 127.0.0.1
+      --cluster-announce-port 7001
+      --cluster-announce-bus-port 17001
+      --appendonly yes
+      --loglevel warning
+    ports:
+      - "7001:7001"
+      - "17001:17001"
+    volumes:
+      - D:/dockervolume/redis-node-1:/data
+    restart: unless-stopped
+
+  redis-node-2:
+    profiles: ["cluster"]
+    image: redis:7.2-alpine
+    container_name: yunxi-redis-2
+    command: >
+      redis-server
+      --port 7002
+      --cluster-enabled yes
+      --cluster-config-file /data/nodes.conf
+      --cluster-node-timeout 5000
+      --cluster-announce-ip 127.0.0.1
+      --cluster-announce-port 7002
+      --cluster-announce-bus-port 17002
+      --appendonly yes
+      --loglevel warning
+    ports:
+      - "7002:7002"
+      - "17002:17002"
+    volumes:
+      - D:/dockervolume/redis-node-2:/data
+    restart: unless-stopped
+
+  redis-node-3:
+    profiles: ["cluster"]
+    image: redis:7.2-alpine
+    container_name: yunxi-redis-3
+    command: >
+      redis-server
+      --port 7003
+      --cluster-enabled yes
+      --cluster-config-file /data/nodes.conf
+      --cluster-node-timeout 5000
+      --cluster-announce-ip 127.0.0.1
+      --cluster-announce-port 7003
+      --cluster-announce-bus-port 17003
+      --appendonly yes
+      --loglevel warning
+    ports:
+      - "7003:7003"
+      - "17003:17003"
+    volumes:
+      - D:/dockervolume/redis-node-3:/data
+    restart: unless-stopped
+
+  redis-node-4:
+    profiles: ["cluster"]
+    image: redis:7.2-alpine
+    container_name: yunxi-redis-4
+    command: >
+      redis-server
+      --port 7004
+      --cluster-enabled yes
+      --cluster-config-file /data/nodes.conf
+      --cluster-node-timeout 5000
+      --cluster-announce-ip 127.0.0.1
+      --cluster-announce-port 7004
+      --cluster-announce-bus-port 17004
+      --appendonly yes
+      --loglevel warning
+    ports:
+      - "7004:7004"
+      - "17004:17004"
+    volumes:
+      - D:/dockervolume/redis-node-4:/data
+    restart: unless-stopped
+
+  redis-node-5:
+    profiles: ["cluster"]
+    image: redis:7.2-alpine
+    container_name: yunxi-redis-5
+    command: >
+      redis-server
+      --port 7005
+      --cluster-enabled yes
+      --cluster-config-file /data/nodes.conf
+      --cluster-node-timeout 5000
+      --cluster-announce-ip 127.0.0.1
+      --cluster-announce-port 7005
+      --cluster-announce-bus-port 17005
+      --appendonly yes
+      --loglevel warning
+    ports:
+      - "7005:7005"
+      - "17005:17005"
+    volumes:
+      - D:/dockervolume/redis-node-5:/data
+    restart: unless-stopped
+
+  redis-node-6:
+    profiles: ["cluster"]
+    image: redis:7.2-alpine
+    container_name: yunxi-redis-6
+    command: >
+      redis-server
+      --port 7006
+      --cluster-enabled yes
+      --cluster-config-file /data/nodes.conf
+      --cluster-node-timeout 5000
+      --cluster-announce-ip 127.0.0.1
+      --cluster-announce-port 7006
+      --cluster-announce-bus-port 17006
+      --appendonly yes
+      --loglevel warning
+    ports:
+      - "7006:7006"
+      - "17006:17006"
+    volumes:
+      - D:/dockervolume/redis-node-6:/data
+    restart: unless-stopped
+
+  # 集群初始化 (一次性)：将 6 节点组成 3 主 3 从
+  # 仅在首次启动时执行；之后 /data/nodes.conf 会持久化拓扑，再次启动自动恢复
+  redis-cluster-init:
+    profiles: ["cluster"]
+    image: redis:7.2-alpine
+    container_name: yunxi-redis-cluster-init
+    depends_on:
+      - redis-node-1
+      - redis-node-2
+      - redis-node-3
+      - redis-node-4
+      - redis-node-5
+      - redis-node-6
+    command: >
+      sh -c "
+        sleep 10 &&
+        echo '[cluster-init] creating 3 masters + 3 replicas...' &&
+        redis-cli --cluster create
+          redis-node-1:7001 redis-node-2:7002 redis-node-3:7003
+          redis-node-4:7004 redis-node-5:7005 redis-node-6:7006
+          --cluster-replicas 1
+          --cluster-yes
+        || echo '[cluster-init] cluster already formed, skip.'
+      "
+    restart: "no"
