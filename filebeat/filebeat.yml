@@ -1,0 +1,50 @@
+# Filebeat 配置 (C-8)
+#
+# 采集策略: 通过 Docker autodiscover 发现所有运行中的容器，
+# 基于 hints (容器 label `co.elastic.logs/enabled=true`) 进一步过滤。
+#
+# 输出: 复用已有的 yunxi-es (端口 9200)，独立索引 filebeat-yunxi-*
+# 不改动业务日志格式；后续 App 改 structlog 后，_source 字段自动可查询
+
+filebeat.autodiscover:
+  providers:
+    - type: docker
+      hints.enabled: true
+      templates:
+        - condition:
+            contains:
+              docker.container.name: yunxi-
+          config:
+            - type: container
+              paths:
+                - "/var/lib/docker/containers/${data.docker.container.id}/*.log"
+
+processors:
+  - add_docker_metadata:
+      host: "unix:///var/run/docker.sock"
+  - add_host_metadata: ~
+  - add_cloud_metadata: ~
+  # 去除超大字段防 ES 索引膨胀
+  - drop_fields:
+      fields: ["agent.ephemeral_id", "agent.id", "ecs.version"]
+      ignore_missing: true
+
+output.elasticsearch:
+  hosts: ["http://elasticsearch:9200"]
+  index: "filebeat-yunxi-%{+yyyy.MM.dd}"
+  # 自定义索引需关闭 ILM
+  ilm.enabled: false
+
+setup.template:
+  name: "filebeat-yunxi"
+  pattern: "filebeat-yunxi-*"
+  enabled: true
+  overwrite: false
+
+setup.ilm.enabled: false
+setup.kibana:
+  host: "http://kibana:5601"
+
+logging.level: info
+logging.to_files: false
+logging.to_stderr: true

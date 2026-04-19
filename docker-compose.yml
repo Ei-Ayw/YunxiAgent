@@ -197,6 +197,43 @@ services:
     restart: unless-stopped
 
   # ================================================================
+  # Kibana: 日志检索 UI (C-8)，复用 yunxi-es
+  # UI: http://localhost:5601
+  # ================================================================
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.17.0
+    container_name: yunxi-kibana
+    ports:
+      - "5601:5601"
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - XPACK_SECURITY_ENABLED=false
+    volumes:
+      - D:/dockervolume/kibana:/usr/share/kibana/data
+    depends_on:
+      - elasticsearch
+    restart: unless-stopped
+
+  # ================================================================
+  # Filebeat: 容器日志采集 → ES filebeat-yunxi-* (C-8)
+  # 通过 Docker autodiscover + hints，只捕获 yunxi-* 容器
+  # ================================================================
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:8.17.0
+    container_name: yunxi-filebeat
+    user: root
+    command: ["--strict.perms=false"]
+    volumes:
+      - ./filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - //var/run/docker.sock:/var/run/docker.sock:ro
+      - //var/lib/docker/containers:/var/lib/docker/containers:ro
+      - D:/dockervolume/filebeat:/usr/share/filebeat/data
+    depends_on:
+      - elasticsearch
+      - kibana
+    restart: unless-stopped
+
+  # ================================================================
   # Redis Cluster: 3 主 3 从拓扑 (profiles: cluster)
   # 启用: docker compose --profile cluster up -d
   # 客户端连接: redis://127.0.0.1:7001,127.0.0.1:7002,... (任一节点发现拓扑)
