@@ -3,46 +3,47 @@
 
 功能描述: 基于 Redis 的活跃会话缓存。
 实现 Stage B-2: 读写分离，热数据存放在 Redis 以获得微秒级响应。
-数据结构:
-- session:{id}:meta -> Hash (存储标题、用户ID等)
-- session:{id}:msgs -> List (存储序列化后的 JSON 消息)
+
+数据结构 (B-11b 加 hash tag):
+- session:{session_id}:meta -> Hash (存储标题、用户ID等)
+- session:{session_id}:msgs -> List (存储序列化后的 JSON 消息)
+
+hash tag {session_id} 保证同一会话的 meta/msgs 落在同一 Redis slot，
+使 clear_session 的 multi-key DELETE 在 Cluster 模式下不触发 CROSSSLOT 错误。
 """
 import json
 from typing import List, Dict, Any, Optional
-import redis.asyncio as redis
 
 from backend.core.config import settings
 from backend.core.logger import logger
+from backend.services.redis_factory import create_redis_client, RedisLike
 
 class SessionCache:
     """
     活跃会话缓存管理器。
     """
     def __init__(self):
-        self._redis: Optional[redis.Redis] = None
+        self._redis: Optional[RedisLike] = None
         self.ttl = settings.SESSION_CACHE_TTL
 
-    async def get_client(self) -> redis.Redis:
-        """获取或初始化 Redis 客户端"""
+    async def get_client(self) -> RedisLike:
+        """获取或初始化 Redis 客户端 (支持 standalone / cluster 双模式)"""
         if self._redis is None:
-            self._redis = redis.from_url(
-                settings.REDIS_URL, 
-                encoding="utf-8", 
-                decode_responses=True
-            )
+            self._redis = create_redis_client()
             try:
                 await self._redis.ping()
-                logger.info("Redis 会话缓存连接成功")
+                logger.info(f"Redis 会话缓存连接成功 (mode={settings.REDIS_MODE})")
             except Exception as e:
                 logger.error(f"Redis 连接失败: {e}")
                 raise e
         return self._redis
 
     def _get_msg_key(self, session_id: str) -> str:
-        return f"session:{session_id}:msgs"
+        # hash tag 让 msgs 与 meta 落在同 slot，避免 cluster CROSSSLOT
+        return f"session:{{{session_id}}}:msgs"
 
     def _get_meta_key(self, session_id: str) -> str:
-        return f"session:{session_id}:meta"
+        return f"session:{{{session_id}}}:meta"
 
     async def get_messages(self, session_id: str) -> Optional[List[Dict[str, Any]]]:
         """

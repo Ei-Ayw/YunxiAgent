@@ -11,6 +11,9 @@
 降级策略 (Fail-open):
 - Redis 不可用时放行请求 + 打 warning 日志
 - 保证限流组件故障不拖垮主链路
+
+B-11b 改造: Redis 客户端经 redis_factory 统一创建，支持 standalone / cluster 双模式。
+Cluster 模式下 script_load 会由客户端自动广播到所有 master 节点。
 """
 import time
 from typing import Optional, Tuple
@@ -19,6 +22,7 @@ import redis.asyncio as redis
 
 from backend.core.config import settings
 from backend.core.logger import logger
+from backend.services.redis_factory import create_redis_client, RedisLike
 
 
 # 滑动窗口 Lua 脚本
@@ -58,16 +62,16 @@ class RateLimiter:
     """
 
     def __init__(self):
-        self._redis: Optional[redis.Redis] = None
+        self._redis: Optional[RedisLike] = None
         self._script_sha: Optional[str] = None
 
-    async def _client(self) -> redis.Redis:
+    async def _client(self) -> RedisLike:
         if self._redis is None:
-            self._redis = redis.from_url(settings.REDIS_URL, decode_responses=True)
+            self._redis = create_redis_client()
         return self._redis
 
-    async def _ensure_script(self, client: redis.Redis) -> str:
-        """首次调用时加载 Lua 脚本，缓存 SHA 以复用"""
+    async def _ensure_script(self, client: RedisLike) -> str:
+        """首次调用时加载 Lua 脚本，缓存 SHA 以复用 (cluster 模式下会自动广播到所有 master)"""
         if self._script_sha is None:
             self._script_sha = await client.script_load(_SLIDING_WINDOW_LUA)
         return self._script_sha

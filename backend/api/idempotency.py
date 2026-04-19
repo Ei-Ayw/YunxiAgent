@@ -11,6 +11,9 @@
 约定:
 - TTL 默认 300s (5 分钟)，业务无需在这个窗口内同一 key 多次重放
 - in-flight 锁 TTL 30s，覆盖典型接口执行时长
+
+B-11b 改造: Redis 客户端经 redis_factory 统一创建，支持 standalone / cluster 双模式。
+主 key 与 inflight 锁 key 之间无 multi-key 操作，天然 cluster 安全。
 """
 import json
 from typing import Optional, Dict, Any
@@ -19,6 +22,7 @@ import redis.asyncio as redis
 
 from backend.core.config import settings
 from backend.core.logger import logger
+from backend.services.redis_factory import create_redis_client, RedisLike
 
 
 class IdempotencyStore:
@@ -46,11 +50,11 @@ class IdempotencyStore:
     INFLIGHT_SUFFIX = ":inflight"
 
     def __init__(self):
-        self._redis: Optional[redis.Redis] = None
+        self._redis: Optional[RedisLike] = None
 
-    async def _client(self) -> redis.Redis:
+    async def _client(self) -> RedisLike:
         if self._redis is None:
-            self._redis = redis.from_url(settings.REDIS_URL, decode_responses=True)
+            self._redis = create_redis_client()
         return self._redis
 
     async def get(self, key: str) -> Optional[Dict[str, Any]]:

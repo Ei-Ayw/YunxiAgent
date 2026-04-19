@@ -63,7 +63,9 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+asyncpg://yunxi:yunxi_password@localhost:5432/yunxi_agent"
     
     # Redis 配置
-    REDIS_URL: str = "redis://localhost:6379/0"
+    REDIS_MODE: str = "standalone"                     # standalone | cluster
+    REDIS_URL: str = "redis://localhost:6379/0"        # standalone 用
+    REDIS_CLUSTER_NODES: str = "localhost:7001,localhost:7002,localhost:7003,localhost:7004,localhost:7005,localhost:7006"  # cluster 用 (任一节点即可发现拓扑)
     SESSION_CACHE_TTL: int = 3600  # 活跃会话缓存 1 小时
 
     # 限流配置 (B-8)
