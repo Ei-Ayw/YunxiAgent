@@ -1,0 +1,27 @@
+# Prometheus 抓取配置
+# 本地开发时，App 运行在宿主机，Prometheus 容器通过 host.docker.internal 回连
+# 生产环境应改为 K8s ServiceMonitor 或 kube_sd_config 自动发现
+
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+  external_labels:
+    monitor: yunxi-agent
+
+scrape_configs:
+  # YunxiAgent 后端 (A-13 暴露 /metrics)
+  - job_name: yunxi-agent-backend
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - host.docker.internal:8000
+        labels:
+          service: yunxi-agent
+          env: dev
+
+  # Prometheus 自监控
+  - job_name: prometheus
+    static_configs:
+      - targets:
+          - localhost:9090

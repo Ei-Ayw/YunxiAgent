@@ -1,0 +1,11 @@
+# Grafana datasource 自动注册
+# 启动时 Grafana 会读取此文件，无需手动在 UI 添加 Prometheus
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: true

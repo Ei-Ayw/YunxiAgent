@@ -112,6 +112,54 @@ services:
     restart: unless-stopped
 
   # ================================================================
+  # Prometheus: 指标收集 (抓取 App /metrics)
+  # 宿主机 App 通过 host.docker.internal 被抓取
+  # UI: http://localhost:9090
+  # ================================================================
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: yunxi-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - D:/dockervolume/prometheus:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.enable-lifecycle"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ================================================================
+  # Grafana: 可视化面板
+  # UI: http://localhost:3000 (默认 admin/admin)
+  # datasource 通过 provisioning 自动接 Prometheus，开箱可看
+  # ================================================================
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: yunxi-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - D:/dockervolume/grafana:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  # ================================================================
   # Redis Cluster: 3 主 3 从拓扑 (profiles: cluster)
   # 启用: docker compose --profile cluster up -d
   # 客户端连接: redis://127.0.0.1:7001,127.0.0.1:7002,... (任一节点发现拓扑)
