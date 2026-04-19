@@ -40,3 +40,6 @@ backend/data/
 *.db
 *.db-shm
 *.db-wal
+
+# AI Tools
+.claude/
