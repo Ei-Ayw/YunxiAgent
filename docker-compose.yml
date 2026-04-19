@@ -32,4 +32,14 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  redis:
+    image: redis:7.2-alpine
+    container_name: yunxi-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - D:/dockervolume/redis:/data
+    command: redis-server --save 60 1 --loglevel warning
+    restart: unless-stopped
+
 # 移除顶层 volumes 定义，改用本地路径挂载

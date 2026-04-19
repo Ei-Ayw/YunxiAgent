@@ -13,3 +13,4 @@ elasticsearch>=8.0.0
 prometheus-fastapi-instrumentator
 pytest
 pytest-asyncio
+redis[hiredis]

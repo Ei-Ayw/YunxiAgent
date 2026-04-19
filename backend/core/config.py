@@ -59,6 +59,10 @@ class Settings(BaseSettings):
     ES_URL: str = "http://localhost:9200"
     ES_INDEX_PREFIX: str = "yunxi_memory"  # ES 索引前缀
 
+    # Redis 配置
+    REDIS_URL: str = "redis://localhost:6379/0"
+    SESSION_CACHE_TTL: int = 3600  # 活跃会话缓存 1 小时
+
     # 历史记忆检索配置
     MEMORY_CHUNK_SIZE: int = 512          # 文本分块大小 (tokens)
     HISTORY_RETRIEVAL_TOP_K: int = 5      # 最终返回的检索结果数
