@@ -36,6 +36,7 @@ from backend.services.skill_manager import skill_manager
 
 from backend.services.memory.database import db
 from backend.services.memory.session_cache import session_cache
+from backend.services.cache_service import global_cache
 from backend.api.dependencies import initialize_global_dependencies, global_history_retriever
 
 @asynccontextmanager
@@ -56,6 +57,8 @@ async def lifespan(app: FastAPI):
     # --- 停止阶段 ---
     logger.info("正在关闭服务连接...")
     await mcp_manager.stop_all()
+    # 关闭全局缓存
+    await global_cache.close()
     # 关闭 Redis 缓存
     await session_cache.close()
     # 关闭数据库连接
