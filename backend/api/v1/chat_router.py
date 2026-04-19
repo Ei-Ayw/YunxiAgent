@@ -2,10 +2,11 @@
 模块: chat_router
 
 功能描述: 对话相关的 API 路由定义。
-支持会话列表查询、历史消息加载、新会话创建与流式对话。
+Stage A 优化: 异步方法调用适配、SSE 心跳机制、客户端断连检查。
 """
+import asyncio
 from typing import List
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
 from backend.models.chat_schemas import (
@@ -17,6 +18,7 @@ from backend.models.chat_schemas import (
 from backend.services.agent_orchestrator import AgentOrchestrator
 from backend.services.memory.memory_manager import MemoryManager
 from backend.api.dependencies import get_agent_orchestrator, get_memory_manager
+from backend.core.logger import logger
 
 router = APIRouter()
 
@@ -27,7 +29,7 @@ async def list_sessions(
     memory: MemoryManager = Depends(get_memory_manager),
 ):
     """返回指定用户的所有历史会话，按活跃时间排序。"""
-    return memory.list_sessions(user_id)
+    return await memory.list_sessions(user_id)
 
 
 @router.get("/session/{session_id}/messages", response_model=List[MessageSchema], summary="加载会话历史消息")
@@ -36,7 +38,7 @@ async def get_session_messages(
     memory: MemoryManager = Depends(get_memory_manager),
 ):
     """根据 session_id 载入该会话的所有历史消息，用于前端恢复界面。"""
-    return memory.get_messages(session_id)
+    return await memory.get_messages(session_id)
 
 
 @router.post("/session", response_model=SessionResponse, summary="创建新会话")
@@ -45,7 +47,7 @@ async def create_session(
     memory: MemoryManager = Depends(get_memory_manager),
 ):
     """创建一个新的持久化会话上下文，归属于指定用户。"""
-    session_id = memory.create_session(user_id=user_id)
+    session_id = await memory.create_session(user_id=user_id)
     return SessionResponse(session_id=session_id, message="会话创建成功")
 
 
@@ -55,21 +57,48 @@ async def delete_session(
     memory: MemoryManager = Depends(get_memory_manager),
 ):
     """彻底删除指定会话及其所有关联消息。"""
-    memory.clear_session(session_id)
+    await memory.clear_session(session_id)
     return {"status": "ok", "message": "会话数据已抹除"}
 
 
 @router.post("/stream", summary="流式对话接口")
 async def chat_stream(
-    request: ChatPromptRequest,
+    req: Request,
+    payload: ChatPromptRequest,
     orchestrator: AgentOrchestrator = Depends(get_agent_orchestrator),
 ):
-    """接收用户 Prompt，自动拼装上下文并返回 SSE 流式响应。"""
-    generator = orchestrator.handle_chat_stream(
-        session_id=request.session_id,
-        prompt=request.prompt,
-        model=request.model,
-        max_tokens=request.max_tokens,
-        temperature=request.temperature,
-    )
-    return StreamingResponse(generator, media_type="text/event-stream")
+    """
+    接收用户 Prompt，自动拼装上下文并返回 SSE 流式响应。
+    包含断连检查与 15s 心跳保持连接。
+    """
+    async def sse_generator():
+        # 获取原始生成器
+        chat_gen = orchestrator.handle_chat_stream(
+            session_id=payload.session_id,
+            prompt=payload.prompt,
+            model=payload.model,
+            max_tokens=payload.max_tokens,
+            temperature=payload.temperature,
+        )
+
+        try:
+            while True:
+                # 使用 wait_for 实现心跳机制
+                try:
+                    # 尝试在 15s 内获取下一个 chunk
+                    chunk = await asyncio.wait_for(chat_gen.__anext__(), timeout=15.0)
+                    yield chunk
+                except asyncio.TimeoutError:
+                    # 如果 15s 没动静，发送一个 SSE 注释心跳，防止 Nginx/负载均衡超时断开
+                    if await req.is_disconnected():
+                        logger.info(f"检测到客户端断开连接，停止会话 {payload.session_id[:8]}")
+                        break
+                    yield ": ping\n\n"
+                except StopAsyncIteration:
+                    # 生成器结束
+                    break
+        except Exception as e:
+            logger.error(f"SSE 流发生异常: {str(e)}")
+            yield f"data: {{\"type\": \"error\", \"content\": \"{str(e)}\"}}\n\n"
+
+    return StreamingResponse(sse_generator(), media_type="text/event-stream")
