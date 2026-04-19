@@ -1,0 +1,35 @@
+# YunxiAgent 基础设施编排
+# 当前阶段: Elasticsearch 单节点 (历史记忆存储)
+# 启动: docker compose up -d
+# 停止: docker compose down
+
+services:
+  elasticsearch:
+    image: elasticsearch:8.17.0
+    container_name: yunxi-es
+    environment:
+      - node.name=yunxi-es
+      - cluster.name=yunxi-cluster
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - xpack.security.enrollment.enabled=false
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    volumes:
+      # 迁移: 将数据从 C 盘虚拟磁盘迁移到 D 盘物理路径
+      - D:/dockervolume/elasticsearch:/usr/share/elasticsearch/data
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+# 移除顶层 volumes 定义，改用本地路径挂载
