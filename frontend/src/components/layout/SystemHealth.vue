@@ -42,7 +42,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useChatStore } from '../../stores/chatStore'
-import { getMCPStatus } from '../../api/agent'
+import { fetchMcpStatus } from '../../api/agent'
 
 const chatStore = useChatStore()
 const lastMetrics = computed(() => chatStore.lastMetrics)
@@ -51,7 +51,7 @@ const mcpServers = ref([])
 
 const fetchMCPStatus = async () => {
   try {
-    const data = await getMCPStatus()
+    const data = await fetchMcpStatus()
     mcpServers.value = data.servers || []
   } catch (error) {
     console.error('获取MCP状态失败', error)
