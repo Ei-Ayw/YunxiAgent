@@ -80,6 +80,20 @@ class Database:
             )
         """)
 
+        # 4. 会话压缩摘要缓存表 (Auto Compact 使用)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS session_summaries (
+                session_id TEXT PRIMARY KEY,
+                summary_text TEXT NOT NULL,
+                topic TEXT,
+                time_range TEXT,
+                message_count INTEGER DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (session_id) REFERENCES sessions (id) ON DELETE CASCADE
+            )
+        """)
+
         conn.commit()
         conn.close()
         logger.info(f"SQLite 数据库初始化完成: {self.db_path}")

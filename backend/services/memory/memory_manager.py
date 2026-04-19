@@ -141,3 +141,62 @@ class MemoryManager:
             os.remove(json_path)
             
         logger.info(f"会话数据及 JSON 备份已清除: {session_id}")
+
+    def get_message_count(self, session_id: str) -> int:
+        """
+        获取指定会话的消息数量。
+        供 SessionCompactor 判断是否需要重新压缩。
+
+        :param session_id: 会话 ID
+        :return: 消息数量
+        """
+        row = db.fetch_one(
+            "SELECT COUNT(*) as cnt FROM messages WHERE session_id = ?",
+            (session_id,)
+        )
+        return row["cnt"] if row else 0
+
+    def get_recent_messages(
+        self, session_id: str, limit: int = 10
+    ) -> List[Dict[str, Any]]:
+        """
+        获取指定会话的最近 N 条消息。
+        供快速预览或降级场景使用。
+
+        :param session_id: 会话 ID
+        :param limit: 最大返回数量
+        :return: 最近的消息列表
+        """
+        rows = db.fetch_all(
+            "SELECT role, content, tool_calls, tool_call_id FROM messages "
+            "WHERE session_id = ? ORDER BY id DESC LIMIT ?",
+            (session_id, limit)
+        )
+        
+        # 反转为时间正序
+        messages = []
+        for row in reversed(rows):
+            msg = {
+                "role": row["role"],
+                "content": row["content"]
+            }
+            if row["tool_calls"]:
+                msg["tool_calls"] = json.loads(row["tool_calls"])
+            if row["tool_call_id"]:
+                msg["tool_call_id"] = row["tool_call_id"]
+            messages.append(msg)
+        
+        return messages
+
+    def get_session_user_id(self, session_id: str) -> str:
+        """
+        获取会话所属的用户 ID。
+
+        :param session_id: 会话 ID
+        :return: 用户 ID，默认 'guest_user'
+        """
+        row = db.fetch_one(
+            "SELECT user_id FROM sessions WHERE id = ?",
+            (session_id,)
+        )
+        return row["user_id"] if row else "guest_user"
