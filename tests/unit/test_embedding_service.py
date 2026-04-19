@@ -9,7 +9,7 @@ async def test_embed_text_cache():
         service = EmbeddingService(api_key="fake")
         
         # 预设缓存
-        service._cache[service._text_hash("hello")] = [0.1, 0.2]
+        service._l1_cache[service._text_hash("hello")] = [0.1, 0.2]
         
         # 第一次调用（命中缓存）
         emb = await service.embed_text_async("hello")
