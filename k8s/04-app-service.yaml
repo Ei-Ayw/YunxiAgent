@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: yunxi-app
+  namespace: yunxi
+  labels:
+    app.kubernetes.io/name: yunxi-agent
+    app.kubernetes.io/component: app
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: yunxi-agent
+    app.kubernetes.io/component: app
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8000
+      protocol: TCP

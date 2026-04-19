@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: yunxi-archive-worker
+  namespace: yunxi
+  labels:
+    app.kubernetes.io/name: yunxi-agent
+    app.kubernetes.io/component: archive-worker
+spec:
+  # Worker 按 Kafka 分区数等比例扩（同 consumer group 内自动分区）
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: yunxi-agent
+      app.kubernetes.io/component: archive-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: yunxi-agent
+        app.kubernetes.io/component: archive-worker
+    spec:
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: worker
+          image: yunxi-agent:0.3.0
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "workers.archive_worker"]
+          envFrom:
+            - configMapRef:
+                name: yunxi-config
+            - secretRef:
+                name: yunxi-secret
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"

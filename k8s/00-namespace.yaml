@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: yunxi
+  labels:
+    name: yunxi
+    app.kubernetes.io/part-of: yunxi-agent

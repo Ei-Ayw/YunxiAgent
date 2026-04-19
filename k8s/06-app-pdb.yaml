@@ -1,0 +1,12 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: yunxi-app
+  namespace: yunxi
+spec:
+  # 至少保证 1 个 Pod 可用，支持节点维护 / 驱逐
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: yunxi-agent
+      app.kubernetes.io/component: app
