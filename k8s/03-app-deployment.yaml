@@ -29,6 +29,34 @@ spec:
         prometheus.io/path: "/metrics"
     spec:
       terminationGracePeriodSeconds: 30
+      # ============== C-11 多 AZ 部署 ==============
+      # 1. 跨 zone 均匀分布 (硬性：集群有多 zone 时不允许失衡 > 1)
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: yunxi-agent
+              app.kubernetes.io/component: app
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: yunxi-agent
+              app.kubernetes.io/component: app
+      # 2. 软性反亲和：优先不把两个 Pod 调度到同一节点
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: yunxi-agent
+                    app.kubernetes.io/component: app
+                topologyKey: kubernetes.io/hostname
       containers:
         - name: app
           image: yunxi-agent:0.3.0

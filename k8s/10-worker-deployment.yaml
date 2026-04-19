@@ -21,6 +21,15 @@ spec:
         app.kubernetes.io/component: archive-worker
     spec:
       terminationGracePeriodSeconds: 60
+      # C-11 多 AZ: Worker 跨 zone 均匀分布，避免单 zone 故障导致 Kafka 消费全停
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: yunxi-agent
+              app.kubernetes.io/component: archive-worker
       containers:
         - name: worker
           image: yunxi-agent:0.3.0
