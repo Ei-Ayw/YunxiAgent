@@ -79,6 +79,14 @@ class Settings(BaseSettings):
     IDEMPOTENCY_TTL_SEC: int = 300                     # 响应快照缓存时长 (5 分钟)
     IDEMPOTENCY_INFLIGHT_TTL: int = 30                 # in-flight 锁时长
 
+    # Kafka 配置 (B-7 异步归档)
+    KAFKA_ENABLED: bool = False                        # 未开启时回落 retriever 直调
+    KAFKA_BOOTSTRAP_SERVERS: str = "localhost:9092"
+    KAFKA_ARCHIVE_TOPIC: str = "memory.archive"
+    KAFKA_ARCHIVE_DLQ: str = "memory.archive.dlq"
+    KAFKA_CONSUMER_GROUP: str = "yunxi-archive-worker"
+    KAFKA_MAX_RETRY: int = 3                           # 消费失败重试次数，超过进入 DLQ
+
     # 历史记忆检索配置
     MEMORY_CHUNK_SIZE: int = 512          # 文本分块大小 (tokens)
     HISTORY_RETRIEVAL_TOP_K: int = 5      # 最终返回的检索结果数

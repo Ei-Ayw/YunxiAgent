@@ -13,6 +13,7 @@ elasticsearch>=8.0.0
 prometheus-fastapi-instrumentator
 pytest
 pytest-asyncio
-redis[hiredis]
+redis[hiredis]>=5.0.0
 asyncpg
 sqlalchemy>=2.0.0
+aiokafka>=0.10.0

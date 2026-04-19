@@ -37,6 +37,7 @@ from backend.services.skill_manager import skill_manager
 from backend.services.memory.database import db
 from backend.services.memory.session_cache import session_cache
 from backend.services.cache_service import global_cache
+from backend.services.kafka_producer import kafka_producer
 from backend.api.dependencies import initialize_global_dependencies, global_history_retriever
 
 @asynccontextmanager
@@ -51,12 +52,16 @@ async def lifespan(app: FastAPI):
     await mcp_manager.initialize_all()
     # 3. 初始化语义化技能系统
     skill_manager.reload_skills()
-    
+    # 4. 启动 Kafka 归档生产者 (B-7) —— 未启用时 no-op
+    await kafka_producer.start()
+
     yield
-    
+
     # --- 停止阶段 ---
     logger.info("正在关闭服务连接...")
     await mcp_manager.stop_all()
+    # 关闭 Kafka 归档生产者 (B-7)
+    await kafka_producer.stop()
     # 关闭全局缓存
     await global_cache.close()
     # 关闭限流器 Redis 连接 (B-8)

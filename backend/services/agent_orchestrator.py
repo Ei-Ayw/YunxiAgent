@@ -218,38 +218,51 @@ class AgentOrchestrator:
 
     async def _archive_to_history(self, session_id: str, user_id: str):
         """
-        会话结束后，异步将压缩摘要归档到 ES 历史记忆库。
-        
-        触发条件: 每次对话结束后
-        归档内容: SessionCompactor 产生的压缩摘要
-        目标存储: Elasticsearch
+        会话结束后，异步将压缩摘要归档到历史记忆库。
+
+        B-7 改造: 优先推 Kafka (memory.archive)，由独立 worker 消费；
+        Kafka 未启用或发送失败时回落到直调 retriever，保持向下兼容。
         """
         if not self.retriever:
             return
 
         try:
             from backend.services.memory.database import db
-            
+
             # 获取该会话的压缩摘要
-            row = db.fetch_one(
-                "SELECT summary_text, topic FROM session_summaries WHERE session_id = ?",
+            row = await db.fetch_one(
+                "SELECT summary_text, topic FROM session_summaries WHERE session_id = $1",
                 (session_id,)
             )
-            
-            if row and row["summary_text"]:
-                chunks_indexed = await self.retriever.index_session_memory(
-                    user_id=user_id,
-                    session_id=session_id,
-                    summary_text=row["summary_text"],
-                    topic=row.get("topic", ""),
-                )
-                if chunks_indexed > 0:
-                    logger.info(
-                        f"会话 {session_id[:8]} 已归档到历史记忆 "
-                        f"({chunks_indexed} chunks)"
-                    )
-            else:
+
+            if not (row and row.get("summary_text")):
                 logger.debug(f"会话 {session_id[:8]} 无压缩摘要，跳过归档")
-                
+                return
+
+            # 优先走 Kafka
+            from backend.services.kafka_producer import kafka_producer
+            published = await kafka_producer.publish_archive(
+                user_id=user_id,
+                session_id=session_id,
+                summary_text=row["summary_text"],
+                topic=row.get("topic", ""),
+            )
+
+            if published:
+                logger.info(f"会话 {session_id[:8]} 归档消息已推 Kafka")
+                return
+
+            # Fallback: Kafka 不可用时直调
+            chunks_indexed = await self.retriever.index_session_memory(
+                user_id=user_id,
+                session_id=session_id,
+                summary_text=row["summary_text"],
+                topic=row.get("topic", ""),
+            )
+            if chunks_indexed > 0:
+                logger.info(
+                    f"会话 {session_id[:8]} 已归档到历史记忆 (fallback 直调, {chunks_indexed} chunks)"
+                )
+
         except Exception as e:
             logger.warning(f"历史记忆归档失败 [{session_id[:8]}]: {str(e)}")
