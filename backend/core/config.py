@@ -35,6 +35,33 @@ class Settings(BaseSettings):
     # SearX 公共实例列表（分号分隔），按顺序尝试直至成功；公共实例波动较大，建议自托管覆盖
     SEARX_BASE_URLS: str = "https://paulgo.io;https://priv.au;https://searx.be"
 
+    # ======================== 记忆系统配置 ========================
+    # Token 预算配置
+    TOKEN_WINDOW_SIZE: int = 8192        # 模型上下文窗口大小
+    TOKEN_MAX_OUTPUT: int = 1500         # LLM 输出预留 Token 数
+    TOKEN_SYSTEM_PROMPT: int = 600       # 系统提示词预算
+    TOKEN_USER_MEMORY: int = 400         # 用户偏好记忆预算
+    TOKEN_RECENT_TURNS: int = 2000       # 近期会话窗口预算
+    TOKEN_CURRENT_INPUT: int = 500       # 当前用户输入预算
+
+    # 用户记忆配置
+    USER_MEMORY_DIR: str = "data/user_memory"
+    USER_MEMORY_MAX_LINES: int = 200     # 用户记忆最大行数
+    USER_MEMORY_MAX_LINE_LENGTH: int = 200  # 每行最大字符数
+
+    # 向量化与 Embedding 配置
+    EMBEDDING_MODEL: str = "embedding-3"  # 智谱 Embedding 模型
+
+    # Elasticsearch 配置
+    ES_URL: str = "http://localhost:9200"
+    ES_INDEX_PREFIX: str = "yunxi_memory"  # ES 索引前缀
+
+    # 历史记忆检索配置
+    MEMORY_CHUNK_SIZE: int = 512          # 文本分块大小 (tokens)
+    HISTORY_RETRIEVAL_TOP_K: int = 5      # 最终返回的检索结果数
+    HISTORY_RETRIEVAL_CANDIDATES: int = 20  # 粗召回候选数
+    TIME_DECAY_LAMBDA: float = 0.01       # 时间衰减因子
+
     # 指向项目根目录的 .env 文件
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),
