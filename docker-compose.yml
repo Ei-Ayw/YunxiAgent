@@ -42,4 +42,17 @@ services:
     command: redis-server --save 60 1 --loglevel warning
     restart: unless-stopped
 
+  postgres:
+    image: postgres:16-alpine
+    container_name: yunxi-postgres
+    environment:
+      POSTGRES_USER: yunxi
+      POSTGRES_PASSWORD: yunxi_password
+      POSTGRES_DB: yunxi_agent
+    ports:
+      - "5432:5432"
+    volumes:
+      - D:/dockervolume/postgres:/var/lib/postgresql/data
+    restart: unless-stopped
+
 # 移除顶层 volumes 定义，改用本地路径挂载

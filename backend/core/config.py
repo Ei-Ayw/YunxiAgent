@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     ES_URL: str = "http://localhost:9200"
     ES_INDEX_PREFIX: str = "yunxi_memory"  # ES 索引前缀
 
+    # 数据库配置
+    DATABASE_URL: str = "postgresql+asyncpg://yunxi:yunxi_password@localhost:5432/yunxi_agent"
+    
     # Redis 配置
     REDIS_URL: str = "redis://localhost:6379/0"
     SESSION_CACHE_TTL: int = 3600  # 活跃会话缓存 1 小时

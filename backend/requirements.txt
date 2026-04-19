@@ -14,3 +14,5 @@ prometheus-fastapi-instrumentator
 pytest
 pytest-asyncio
 redis[hiredis]
+asyncpg
+sqlalchemy>=2.0.0
