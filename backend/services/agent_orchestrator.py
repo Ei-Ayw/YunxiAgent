@@ -2,7 +2,14 @@
 模块: agent_orchestrator
 
 功能描述: Agent 核心调度总线。
-负责协调 LLM 提供商、记忆管理器与工具注册器，实现 ReAct 推理循环。
+负责协调 LLM 提供商、三层记忆系统（用户记忆/会话记忆/历史记忆）、
+Token 预算分配器与工具注册器，实现 ReAct 推理循环。
+
+v2.0 改造要点:
+- 删除直接调用 memory.get_messages() 获取全量历史的旧逻辑
+- 改为通过 ContextAssembler.assemble() 获取预算化的上下文
+- 首轮推理使用完整组装（含历史检索），后续轮次使用工具续推组装
+- 会话结束后异步归档到历史记忆（ES）
 """
 import json
 import asyncio
@@ -12,26 +19,42 @@ from typing import AsyncGenerator, List, Dict, Any
 from backend.core.config import settings
 from backend.core.interfaces.base_llm import BaseLLMProvider
 from backend.core.logger import logger
+from backend.core.token_budget import TokenBudget, create_budget_for_model
 from backend.services.memory.memory_manager import MemoryManager
+from backend.services.memory.context_assembler import ContextAssembler
+from backend.services.memory.history_retriever import HistoryRetriever
 from backend.services.tool_manager import registry
 from backend.services.skill_manager import skill_manager
 
 
 class AgentOrchestrator:
     """
-    Agent 调度总线。
-    负责协调 LLM、记忆与工具，实现推理循环。
+    Agent 调度总线 v2.0。
+    核心升级: 集成三层记忆系统 + Token 预算分配。
     """
 
-    def __init__(self, llm_provider: BaseLLMProvider, memory: MemoryManager):
+    def __init__(
+        self,
+        llm_provider: BaseLLMProvider,
+        memory: MemoryManager,
+        context_assembler: ContextAssembler,
+        history_retriever: HistoryRetriever = None,
+    ):
         self.llm = llm_provider
         self.memory = memory
-        logger.info("Agent 编排器初始化完成")
+        self.assembler = context_assembler
+        self.retriever = history_retriever
+        logger.info("Agent 编排器 v2.0 初始化完成 (三层记忆 + Token 预算)")
 
     async def handle_chat_stream(
         self, session_id: str, prompt: str, **kwargs
     ) -> AsyncGenerator[str, None]:
-        # 1. 记录用户意图
+        # 0. 获取用户信息并创建 Token 预算
+        user_id = self.memory.get_session_user_id(session_id)
+        model = kwargs.get("model", settings.DEFAULT_MODEL)
+        budget = create_budget_for_model(model)
+
+        # 1. 记录用户消息到持久化存储
         self.memory.add_message(session_id=session_id, role="user", content=prompt)
         
         # 2. 准备工具集
@@ -41,21 +64,34 @@ class AgentOrchestrator:
         # 3. 推理循环 (ReAct)
         max_turns = 5
         current_turn = 0
+        is_first_turn = True
         
         while current_turn < max_turns:
             current_turn += 1
             turn_start_time = time.perf_counter()
-            
-            history = self.memory.get_messages(session_id)
-            
-            # 4. 组装系统指令 (核心能力 + 动态技能)
-            skill_prompts = skill_manager.get_active_prompts()
-            system_prompt = settings.DEFAULT_SYSTEM_PROMPT
-            if skill_prompts:
-                system_prompt += f"\n\n{skill_prompts}"
-            
-            messages = [{"role": "system", "content": system_prompt}] + history
-            
+
+            # 4. 组装上下文 (核心升级点)
+            if is_first_turn:
+                # 首轮: 完整组装（系统提示 + 用户记忆 + 压缩会话 + 历史检索 + 用户输入）
+                messages = await self.assembler.assemble(
+                    session_id=session_id,
+                    user_id=user_id,
+                    user_input=prompt,
+                    budget=budget,
+                )
+                is_first_turn = False
+
+                # 向前端发送预算报告
+                budget_report = self.assembler.get_budget_report(messages, budget)
+                yield f"data: {json.dumps({'budget': budget_report}, ensure_ascii=False)}\n\n"
+            else:
+                # 后续轮次: 工具续推组装（不重新检索历史，将检索预算让给会话）
+                messages = await self.assembler.assemble_for_tool_continuation(
+                    session_id=session_id,
+                    user_id=user_id,
+                    budget=budget,
+                )
+
             logger.info(f"会话 {session_id[:8]} 第 {current_turn} 轮推理开始...")
 
             assistant_text_accumulator = ""
@@ -167,3 +203,46 @@ class AgentOrchestrator:
 
         # SSE 流结束标志
         yield "data: [DONE]\n\n"
+
+        # 6. 异步归档：将会话摘要写入历史记忆 (ES)
+        asyncio.create_task(
+            self._archive_to_history(session_id, user_id)
+        )
+
+    async def _archive_to_history(self, session_id: str, user_id: str):
+        """
+        会话结束后，异步将压缩摘要归档到 ES 历史记忆库。
+        
+        触发条件: 每次对话结束后
+        归档内容: SessionCompactor 产生的压缩摘要
+        目标存储: Elasticsearch
+        """
+        if not self.retriever:
+            return
+
+        try:
+            from backend.services.memory.database import db
+            
+            # 获取该会话的压缩摘要
+            row = db.fetch_one(
+                "SELECT summary_text, topic FROM session_summaries WHERE session_id = ?",
+                (session_id,)
+            )
+            
+            if row and row["summary_text"]:
+                chunks_indexed = await self.retriever.index_session_memory(
+                    user_id=user_id,
+                    session_id=session_id,
+                    summary_text=row["summary_text"],
+                    topic=row.get("topic", ""),
+                )
+                if chunks_indexed > 0:
+                    logger.info(
+                        f"会话 {session_id[:8]} 已归档到历史记忆 "
+                        f"({chunks_indexed} chunks)"
+                    )
+            else:
+                logger.debug(f"会话 {session_id[:8]} 无压缩摘要，跳过归档")
+                
+        except Exception as e:
+            logger.warning(f"历史记忆归档失败 [{session_id[:8]}]: {str(e)}")

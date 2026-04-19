@@ -34,13 +34,13 @@ from contextlib import asynccontextmanager
 from backend.services.mcp.manager import mcp_manager
 from backend.services.skill_manager import skill_manager
 
-from backend.api.dependencies import initialize_global_dependencies
+from backend.api.dependencies import initialize_global_dependencies, global_history_retriever
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # --- 启动阶段 ---
     logger.info("正在执行异步初始化任务...")
-    # 1. 初始化核心依赖 (工具发现、LLM、Memory)
+    # 1. 初始化核心依赖 (工具发现、LLM、三层记忆系统)
     await initialize_global_dependencies()
     # 2. 初始化 MCP 连接 & 映射工具
     await mcp_manager.initialize_all()
@@ -50,8 +50,11 @@ async def lifespan(app: FastAPI):
     yield
     
     # --- 停止阶段 ---
-    logger.info("正在关闭 MCP 连接...")
+    logger.info("正在关闭服务连接...")
     await mcp_manager.stop_all()
+    # 关闭 ES 连接
+    if global_history_retriever:
+        await global_history_retriever.close()
 
 
 def create_app() -> FastAPI:
@@ -65,8 +68,8 @@ def create_app() -> FastAPI:
     """
     application = FastAPI(
         title="YunxiAgent Backend",
-        description="可追踪、可扩展的 Agent 服务系统后端接口",
-        version="0.2.0",
+        description="可追踪、可扩展的 Agent 服务系统后端接口（三层记忆架构）",
+        version="0.3.0",
         lifespan=lifespan
     )
 
