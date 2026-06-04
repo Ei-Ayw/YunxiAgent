@@ -131,7 +131,7 @@
 - 单 Pod 默认 `pool_size=20`，10 副本即 **200 连接**，PG 默认 `max_connections=100` 会爆
 - 方案：PGBouncer transaction pooling，把 200 逻辑连接复用到 20 物理连接
 - WAL 天花板：单主库 `wal_sync_method=fdatasync` + NVMe 约 **3000-5000 写 IOPS**，对应 ~2000-3000 写 QPS
-- **所以"写 5000 QPS" 必然走读写分离 + 分库分片**，阶段 C-6 `k8s/40-postgres-ha.yaml` 骨架已给，但需要先在真集群跑起来才能给出实测值
+- **所以"写 5000 QPS" 必然走读写分离 + 分库分片**，PGBouncer + WAL fsync 调优 + 应用层读写路由是必备项，实测值需在真集群跑起来后给出
 
 ### 天花板 C · Elasticsearch 写入吞吐
 

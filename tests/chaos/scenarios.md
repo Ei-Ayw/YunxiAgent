@@ -1,9 +1,7 @@
 # Chaos 故障注入剧本（手工执行版）
 
 > 本文档是面向**单机 docker-compose 环境**的故障演练清单。
-> 生产级 Chaos Mesh 注入版见 `k8s/70-chaos-experiments.yaml`（骨架，未在真 K8s 集群 apply）。
->
-> 降级矩阵参考 `docs/03_演进路线.md` C.4.3 节。
+> 降级矩阵在每个场景的"预期降级路径"列中说明。
 
 ## 总览
 
@@ -250,7 +248,5 @@ taskkill /F /PID <PID>   # Windows
 
 本轮只手工执行 C-A 和 C-B。剩余三个场景的真实执行要等：
 - C-C：打开 `RATE_LIMIT_FAIL_OPEN=true` 再测（先改代码）
-- C-D：至少有 PG replica 才有意义（等 C-6 真部署）
+- C-D：至少有 PG replica 才有意义（等读写分离真部署）
 - C-E：先把 Python 3.11 降级容器做出来（或 3.13 兼容补丁合入）
-
-生产级 Chaos Mesh 注入（Pod kill / 网络延迟 / ES 不可达）见 `k8s/70-chaos-experiments.yaml`——仍是骨架。
