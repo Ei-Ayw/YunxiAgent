@@ -12,12 +12,8 @@ from typing import AsyncGenerator, Dict, List, Any, Optional
 
 from zhipuai import ZhipuAI
 from backend.core.interfaces.base_llm import BaseLLMProvider
+from backend.core.langfuse import record_llm_call, estimate_tokens
 from backend.core.logger import logger
-from backend.core.llm_metrics import (
-    record_llm_call,
-    estimate_tokens,
-    LLM_REQUESTS,
-)
 
 
 class ZhipuLLMProvider(BaseLLMProvider):
@@ -318,7 +314,6 @@ class ZhipuLLMProvider(BaseLLMProvider):
                     continue
                 
                 # 其他错误或重试耗尽
-                LLM_REQUESTS.labels(model=model, status="error").inc()
                 if "1214" in err_msg:
                     try:
                         preview = json.dumps(safe_messages[-6:], ensure_ascii=False)[:2000]

@@ -16,20 +16,20 @@ import asyncio
 import time
 from typing import AsyncGenerator, List, Dict, Any, Optional
 
-from opentelemetry.trace import Span, set_span_in_context
-
 from backend.core.config import settings
 from backend.core.interfaces.base_llm import BaseLLMProvider
+from backend.core.langfuse import (
+    langfuse_trace,
+    langfuse_span,
+    langfuse_generation,
+)
 from backend.core.logger import logger
 from backend.core.token_budget import TokenBudget, create_budget_for_model
-from backend.core.tracing import get_tracer
 from backend.services.memory.memory_manager import MemoryManager
 from backend.services.memory.context_assembler import ContextAssembler
 from backend.services.memory.history_retriever import HistoryRetriever
 from backend.services.tool_manager import registry
 from backend.services.skill_manager import skill_manager
-
-_tracer = get_tracer("agent.orchestrator")
 
 
 class AgentOrchestrator:
@@ -54,40 +54,43 @@ class AgentOrchestrator:
     async def handle_chat_stream(
         self, session_id: str, prompt: str, **kwargs
     ) -> AsyncGenerator[str, None]:
-        span = _tracer.start_span("agent.chat_stream")
-        span.set_attribute("session.id", session_id[:8])
-        span.set_attribute("llm.model", kwargs.get("model", settings.DEFAULT_MODEL))
-        span.set_attribute("prompt.length", len(prompt))
-
-        try:
-            async for chunk in self._do_handle_chat_stream(session_id, prompt, parent_span=span, **kwargs):
+        model = kwargs.get("model", settings.DEFAULT_MODEL)
+        with langfuse_trace(
+            "agent.chat_stream",
+            session_id=session_id,
+            metadata={
+                "session.id": session_id[:8],
+                "llm.model": model,
+                "prompt.length": len(prompt),
+            },
+        ) as trace:
+            async for chunk in self._do_handle_chat_stream(session_id, prompt, lf_trace=trace, **kwargs):
                 yield chunk
-        finally:
-            span.end()
 
     async def _do_handle_chat_stream(
         self,
         session_id: str,
         prompt: str,
-        parent_span: Optional[Span] = None,
+        lf_trace=None,
         **kwargs,
     ) -> AsyncGenerator[str, None]:
         # 0. 获取用户信息并创建 # 1. 基础配置
-        parent_ctx = set_span_in_context(parent_span) if parent_span is not None else None
-
-        init_span = _tracer.start_span("agent.turn.initialize", context=parent_ctx)
+        init_span = langfuse_span(
+            lf_trace, "agent.turn.initialize",
+            metadata={"session.id": session_id[:8]},
+        )
         try:
             user_id = await self.memory.get_session_user_id(session_id)
             model = kwargs.get("model", "glm-4-flash")
             kwargs["model"] = model
             budget = create_budget_for_model(model)
-            if parent_span is not None:
-                parent_span.set_attribute("user.id", str(user_id)[:32])
+            if lf_trace is not None:
+                lf_trace.update(metadata={"user.id": str(user_id)[:32]})
         finally:
             init_span.end()
 
         # 1. 记录用户消息到持久化存储
-        mem_span = _tracer.start_span("agent.memory.add_user_message", context=parent_ctx)
+        mem_span = langfuse_span(lf_trace, "agent.memory.add_user_message")
         try:
             await self.memory.add_message(session_id=session_id, role="user", content=prompt)
         finally:
@@ -95,7 +98,7 @@ class AgentOrchestrator:
 
         # 首条消息后自动生成会话标题
         try:
-            title_span = _tracer.start_span("agent.session.ensure_title", context=parent_ctx)
+            title_span = langfuse_span(lf_trace, "agent.session.ensure_title")
             try:
                 msg_count = await self.memory.get_message_count(session_id)
                 if msg_count <= 1:
@@ -108,13 +111,13 @@ class AgentOrchestrator:
         # 2. 技能路由：每个用户回合都执行一次，并在本次 ReAct 轮次内复用
         routed_skill_block = ""
         try:
-            skill_span = _tracer.start_span("agent.skill.route", context=parent_ctx)
+            skill_span = langfuse_span(lf_trace, "agent.skill.route")
             try:
                 routed_skill_block, routed_details = skill_manager.build_routed_skill_block(
                     user_input=prompt,
                     total_token_cap=settings.SKILL_ROUTED_MAX_TOKENS_TOTAL,
                 )
-                skill_span.set_attribute("skill.route.hit_count", len(routed_details or []))
+                skill_span.set_metadata(skill_route_hit_count=len(routed_details or []))
             finally:
                 skill_span.end()
             if routed_details:
@@ -191,22 +194,19 @@ class AgentOrchestrator:
 
             try:
                 # 记录 LLM 开始时间
-                llm_span = _tracer.start_span("agent.llm.call", context=parent_ctx)
+                model_name = kwargs.get("model", settings.DEFAULT_MODEL)
+                llm_gen = langfuse_generation(
+                    lf_trace,
+                    "agent.llm.call",
+                    model=model_name,
+                    input={"prompt_chars": len(prompt), "messages_count": len(messages)},
+                    metadata={
+                        "agent.turn": current_turn,
+                        "llm.request.start_unix_ms": int(time.time() * 1000),
+                    },
+                )
                 try:
-                    llm_span.set_attribute("llm.model", kwargs.get("model", settings.DEFAULT_MODEL))
-                    llm_span.set_attribute("agent.turn", current_turn)
-                    llm_span.set_attribute("llm.request.prompt.chars", len(prompt))
-                    llm_span.set_attribute("llm.request.message_count", len(messages))
-                    llm_span.add_event(
-                        "llm.request",
-                        {
-                            "prompt": prompt,
-                            "session_id": session_id,
-                            "turn": current_turn,
-                        },
-                    )
                     llm_start = time.perf_counter()
-                    llm_span.set_attribute("llm.request.start_unix_ms", int(time.time() * 1000))
 
                     llm_finish_reason = ""
                     llm_usage = None
@@ -241,39 +241,33 @@ class AgentOrchestrator:
                             llm_finish_reason = str(chunk.get("finish_reason") or "")
                             llm_usage = chunk.get("usage") if isinstance(chunk.get("usage"), dict) else None
                         elif chunk["type"] == "error":
-                            llm_span.set_attribute("llm.status", "error")
-                            llm_span.add_event(
-                                "llm.error",
-                                {
-                                    "error": str(chunk.get("content") or ""),
-                                    "turn": current_turn,
-                                },
-                            )
+                            llm_gen.set_metadata(llm_status="error", error=str(chunk.get("content") or "")[:200])
+                            llm_gen.end(output=f"ERROR: {chunk.get('content')}")
                             yield f"data: {json.dumps({'error': chunk['content']}, ensure_ascii=False)}\n\n"
                             return
 
                     llm_duration = time.perf_counter() - llm_start
                     first_token_latency = (first_token_time - llm_start) if first_token_time else 0
-                    llm_span.set_attribute("llm.duration.ms", int(llm_duration * 1000))
-                    llm_span.set_attribute("llm.first_token.ms", int(first_token_latency * 1000))
-                    llm_span.set_attribute("llm.tool_calls.count", len(current_tool_calls))
-                    llm_span.set_attribute("llm.status", "success")
+                    meta_end = {
+                        "llm.duration.ms": int(llm_duration * 1000),
+                        "llm.first_token.ms": int(first_token_latency * 1000),
+                        "llm.tool_calls.count": len(current_tool_calls),
+                        "llm.status": "success",
+                    }
                     if llm_finish_reason:
-                        llm_span.set_attribute("llm.response.finish_reason", llm_finish_reason)
-                    if llm_usage:
-                        llm_span.set_attribute("llm.usage.prompt_tokens", int(llm_usage.get("prompt_tokens", 0) or 0))
-                        llm_span.set_attribute("llm.usage.completion_tokens", int(llm_usage.get("completion_tokens", 0) or 0))
-                    llm_span.add_event(
-                        "llm.response",
-                        {
-                            "finish_reason": llm_finish_reason or "",
-                            "assistant_text": assistant_text_accumulator,
-                            "reasoning_text": reasoning_text_accumulator,
-                            "turn": current_turn,
-                        },
+                        meta_end["llm.response.finish_reason"] = llm_finish_reason
+                    pt = int((llm_usage or {}).get("prompt_tokens", 0) or 0)
+                    ct = int((llm_usage or {}).get("completion_tokens", 0) or 0)
+                    llm_gen.end(
+                        output=assistant_text_accumulator or reasoning_text_accumulator or "",
+                        metadata=meta_end,
                     )
-                finally:
-                    llm_span.end()
+                    if pt or ct:
+                        llm_gen.set_usage(prompt_tokens=pt, completion_tokens=ct)
+                except Exception as e:
+                    llm_gen.set_metadata(llm_status="error", error=str(e)[:200])
+                    llm_gen.end()
+                    raise
 
                 # 5. 处理工具调用
                 tools_duration = 0
@@ -291,69 +285,35 @@ class AgentOrchestrator:
                         fname = tc["function"]["name"]
                         fargs_str = tc["function"]["arguments"]
 
-                        tool_span = _tracer.start_span(f"agent.tool.{fname}", context=parent_ctx)
+                        tool_span = langfuse_span(
+                            lf_trace,
+                            f"agent.tool.{fname}",
+                            input={"arguments": fargs_str or "{}", "call_id": tc.get("id", "")},
+                            metadata={
+                                "tool.name": fname,
+                                "agent.turn": current_turn,
+                                "tool.call_id": tc.get("id", ""),
+                                "tool.args.length": len(fargs_str or ""),
+                            },
+                        )
+                        observation = ""
                         try:
-                            tool_span.set_attribute("tool.name", fname)
-                            tool_span.set_attribute("agent.turn", current_turn)
-                            tool_span.set_attribute("tool.call_id", tc.get("id", ""))
-                            tool_span.set_attribute("tool.args.length", len(fargs_str or ""))
-                            tool_span.add_event(
-                                "tool.request",
-                                {
-                                    "tool_name": fname,
-                                    "tool_call_id": str(tc.get("id", "") or ""),
-                                    "arguments": fargs_str or "{}",
-                                    "turn": current_turn,
-                                },
-                            )
                             try:
                                 args = json.loads(fargs_str)
                                 tool = registry.get_tool(fname)
                                 if tool:
                                     logger.info(f"并发执行工具 {fname}")
                                     observation = await tool.execute(**args)
-                                    tool_span.set_attribute("tool.status", "success")
-                                    tool_span.add_event(
-                                        "tool.response",
-                                        {
-                                            "tool_name": fname,
-                                            "tool_call_id": str(tc.get("id", "") or ""),
-                                            "result": str(observation),
-                                            "status": "success",
-                                            "turn": current_turn,
-                                        },
-                                    )
+                                    tool_span.set_metadata(tool_status="success")
                                 else:
                                     observation = f"错误: 工具 '{fname}' 未找到。"
-                                    tool_span.set_attribute("tool.status", "not_found")
-                                    tool_span.add_event(
-                                        "tool.response",
-                                        {
-                                            "tool_name": fname,
-                                            "tool_call_id": str(tc.get("id", "") or ""),
-                                            "result": observation,
-                                            "status": "not_found",
-                                            "turn": current_turn,
-                                        },
-                                    )
+                                    tool_span.set_metadata(tool_status="not_found")
                             except Exception as e:
                                 logger.error(f"工具执行异常: {str(e)}")
-                                tool_span.set_attribute("tool.status", "error")
-                                tool_span.set_attribute("tool.error", str(e)[:200])
                                 observation = f"出错: {str(e)}"
-                                tool_span.add_event(
-                                    "tool.response",
-                                    {
-                                        "tool_name": fname,
-                                        "tool_call_id": str(tc.get("id", "") or ""),
-                                        "result": observation,
-                                        "status": "error",
-                                        "error": str(e),
-                                        "turn": current_turn,
-                                    },
-                                )
+                                tool_span.set_metadata(tool_status="error", tool_error=str(e)[:200])
                         finally:
-                            tool_span.end()
+                            tool_span.end(output=str(observation)[:8000])
 
                         return tc["id"], fname, str(observation)
 
@@ -381,15 +341,20 @@ class AgentOrchestrator:
                     for tc in current_tool_calls:
                         yield f"data: {json.dumps({'trace': {'type': 'tool_call', 'title': tc['function']['name'], 'content': tc['function']['arguments']}}, ensure_ascii=False)}\n\n"
 
-                    tools_span = _tracer.start_span("agent.tools.batch", context=parent_ctx)
+                    tools_span = langfuse_span(
+                        lf_trace,
+                        "agent.tools.batch",
+                        metadata={
+                            "agent.turn": current_turn,
+                            "tools.count": len(current_tool_calls),
+                        },
+                    )
                     try:
-                        tools_span.set_attribute("agent.turn", current_turn)
-                        tools_span.set_attribute("tools.count", len(current_tool_calls))
                         tools_start = time.perf_counter()
                         # 使用 gather 提升速度
                         results = await asyncio.gather(*(run_tool(tc) for tc in current_tool_calls))
                         tools_duration = time.perf_counter() - tools_start
-                        tools_span.set_attribute("tools.batch.ms", int(tools_duration * 1000))
+                        tools_span.set_metadata(tools_batch_ms=int(tools_duration * 1000))
                     finally:
                         tools_span.end()
 
@@ -518,10 +483,10 @@ class AgentOrchestrator:
 
         # 6. 异步归档：将会话摘要写入历史记忆 (ES)
         asyncio.create_task(
-            self._archive_to_history(session_id, user_id, parent_span=parent_span)
+            self._archive_to_history(session_id, user_id, lf_trace=lf_trace)
         )
 
-    async def _archive_to_history(self, session_id: str, user_id: str, parent_span: Optional[Span] = None):
+    async def _archive_to_history(self, session_id: str, user_id: str, lf_trace=None):
         """
         会话结束后，异步将压缩摘要归档到历史记忆库。
 
@@ -532,16 +497,19 @@ class AgentOrchestrator:
             return
 
         try:
-            parent_ctx = set_span_in_context(parent_span) if parent_span is not None else None
-            archive_span = _tracer.start_span("agent.archive.session", context=parent_ctx)
+            archive_span = langfuse_span(
+                lf_trace,
+                "agent.archive.session",
+                metadata={
+                    "session.id": session_id[:8],
+                    "user.id": str(user_id)[:32],
+                },
+            )
             try:
-                archive_span.set_attribute("session.id", session_id[:8])
-                archive_span.set_attribute("user.id", str(user_id)[:32])
-
                 from backend.services.memory.database import db
 
                 # 获取该会话的压缩摘要
-                load_span = _tracer.start_span("agent.archive.load_summary", context=parent_ctx)
+                load_span = langfuse_span(lf_trace, "agent.archive.load_summary")
                 try:
                     row = await db.fetch_one(
                         "SELECT summary_text, topic FROM session_summaries WHERE session_id = :session_id",
@@ -551,13 +519,13 @@ class AgentOrchestrator:
                     load_span.end()
 
                 if not (row and row.get("summary_text")):
-                    archive_span.set_attribute("archive.skipped", True)
+                    archive_span.set_metadata(archive_skipped=True)
                     logger.debug(f"会话 {session_id[:8]} 无压缩摘要，跳过归档")
                     return
 
                 # 优先走 Kafka
                 from backend.services.kafka_producer import kafka_producer
-                kafka_span = _tracer.start_span("agent.archive.kafka_publish", context=parent_ctx)
+                kafka_span = langfuse_span(lf_trace, "agent.archive.kafka_publish")
                 try:
                     published = await kafka_producer.publish_archive(
                         user_id=user_id,
@@ -565,17 +533,17 @@ class AgentOrchestrator:
                         summary_text=row["summary_text"],
                         topic=row.get("topic", ""),
                     )
-                    kafka_span.set_attribute("archive.kafka.published", bool(published))
+                    kafka_span.set_metadata(archive_kafka_published=bool(published))
                 finally:
                     kafka_span.end()
 
                 if published:
-                    archive_span.set_attribute("archive.path", "kafka")
+                    archive_span.set_metadata(archive_path="kafka")
                     logger.info(f"会话 {session_id[:8]} 归档消息已推 Kafka")
                     return
 
                 # Fallback: Kafka 不可用时直调
-                es_span = _tracer.start_span("agent.archive.es_fallback", context=parent_ctx)
+                es_span = langfuse_span(lf_trace, "agent.archive.es_fallback")
                 try:
                     chunks_indexed = await self.retriever.index_session_memory(
                         user_id=user_id,
@@ -583,11 +551,11 @@ class AgentOrchestrator:
                         summary_text=row["summary_text"],
                         topic=row.get("topic", ""),
                     )
-                    es_span.set_attribute("archive.es.chunks", int(chunks_indexed))
+                    es_span.set_metadata(archive_es_chunks=int(chunks_indexed))
                 finally:
                     es_span.end()
 
-                archive_span.set_attribute("archive.path", "es_fallback")
+                archive_span.set_metadata(archive_path="es_fallback")
                 if chunks_indexed > 0:
                     logger.info(
                         f"会话 {session_id[:8]} 已归档到历史记忆 (fallback 直调, {chunks_indexed} chunks)"

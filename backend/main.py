@@ -54,11 +54,17 @@ async def lifespan(app: FastAPI):
     skill_manager.reload_skills()
     # 4. 启动 Kafka 归档生产者 (B-7) —— 未启用时 no-op
     await kafka_producer.start()
+    # 5. 初始化 Langfuse 客户端（env 缺失时 no-op）
+    from backend.core.langfuse import init_langfuse
+    init_langfuse()
 
     yield
 
     # --- 停止阶段 ---
     logger.info("正在关闭服务连接...")
+    # flush Langfuse 缓冲的 trace
+    from backend.core.langfuse import flush_langfuse
+    flush_langfuse()
     await mcp_manager.stop_all()
     # 关闭 Kafka 归档生产者 (B-7)
     await kafka_producer.stop()
@@ -80,8 +86,6 @@ async def lifespan(app: FastAPI):
 
 
 from backend.api.middleware import RequestIdMiddleware, GlobalExceptionMiddleware, CircuitBreakerMiddleware, RateLimitMiddleware, IdempotencyMiddleware
-from backend.core.tracing import setup_tracing
-from prometheus_fastapi_instrumentator import Instrumentator
 
 def create_app() -> FastAPI:
     """
@@ -93,12 +97,6 @@ def create_app() -> FastAPI:
         version="0.3.0",
         lifespan=lifespan
     )
-
-    # OpenTelemetry 追踪 (C-7) —— 必须在路由注册前 instrument
-    setup_tracing(application)
-
-    # 0. 注册 Prometheus 监控 (A-13)
-    Instrumentator().instrument(application).expose(application, endpoint="/metrics", tags=["监控"])
 
     # 1. 注册全局异常拦截
     application.add_middleware(GlobalExceptionMiddleware)

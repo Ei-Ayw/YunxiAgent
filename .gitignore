@@ -43,3 +43,8 @@ backend/data/
 
 # AI Tools
 .claude/
+
+# Langfuse / 第三方密钥文档（避免误提交）
+langfuse*.md
+*-creds.md
+*-credentials.md

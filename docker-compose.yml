@@ -2,11 +2,14 @@
 #
 # 默认启动 (开发环境):
 #   docker compose up -d
-#   → elasticsearch + redis (standalone) + postgres
+#   → elasticsearch + redis (standalone) + postgres + kafka + kafka-ui
 #
 # 启用 Redis Cluster (生产级拓扑演示):
 #   docker compose --profile cluster up -d
 #   → 增加 6 节点 Redis Cluster (3 主 3 从) + cluster 初始化服务
+#
+# 可观测性: LLM 链路追踪走 Langfuse Cloud SaaS（见 backend/core/langfuse.py），
+#          无需在 compose 中部署任何 tracing/metrics/logging 容器。
 #
 # 数据卷统一挂载到 D:/dockervolume/<service> 物理路径，方便备份与清理。
 # 停止: docker compose down
@@ -134,133 +137,6 @@ services:
       - KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS=kafka:29092
     depends_on:
       - kafka
-    restart: unless-stopped
-
-  # ================================================================
-  # Prometheus: 指标收集 (抓取 App /metrics)
-  # 宿主机 App 通过 host.docker.internal 被抓取
-  # UI: http://localhost:9090
-  # ================================================================
-  prometheus:
-    image: prom/prometheus:v2.54.1
-    container_name: yunxi-prometheus
-    ports:
-      - "9090:9090"
-    volumes:
-      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./prometheus/rules:/etc/prometheus/rules:ro
-      - D:/dockervolume/prometheus:/prometheus
-    command:
-      - "--config.file=/etc/prometheus/prometheus.yml"
-      - "--storage.tsdb.path=/prometheus"
-      - "--web.enable-lifecycle"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/healthy"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-    restart: unless-stopped
-
-  # ================================================================
-  # Alertmanager: 告警路由 / 抑制 / 通知
-  # UI: http://localhost:9093
-  # ================================================================
-  alertmanager:
-    image: prom/alertmanager:v0.27.0
-    container_name: yunxi-alertmanager
-    ports:
-      - "9093:9093"
-    volumes:
-      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
-      - D:/dockervolume/alertmanager:/alertmanager
-    command:
-      - "--config.file=/etc/alertmanager/alertmanager.yml"
-      - "--storage.path=/alertmanager"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    restart: unless-stopped
-
-  # ================================================================
-  # Grafana: 可视化面板
-  # UI: http://localhost:3000 (默认 admin/admin)
-  # datasource 通过 provisioning 自动接 Prometheus，开箱可看
-  # ================================================================
-  grafana:
-    image: grafana/grafana:11.2.0
-    container_name: yunxi-grafana
-    ports:
-      - "3000:3000"
-    environment:
-      - GF_SECURITY_ADMIN_USER=admin
-      - GF_SECURITY_ADMIN_PASSWORD=admin
-      - GF_USERS_ALLOW_SIGN_UP=false
-    volumes:
-      - ./grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
-      - D:/dockervolume/grafana:/var/lib/grafana
-    depends_on:
-      - prometheus
-    restart: unless-stopped
-
-  # ================================================================
-  # Jaeger: 分布式追踪 (C-7, all-in-one 模式)
-  # UI: http://localhost:16686
-  # OTLP 接收端: gRPC 4317 / HTTP 4318
-  # 开发用 all-in-one；生产改为 collector + storage 分离拓扑
-  # 备注: 2026-04-20 从 1.62 切到 1.60
-  #   原 tag 1.62 在 docker.io 被 mirror 挡，1.60 在 USTC mirror 可拉；
-  #   env 与端口向后兼容，COLLECTOR_OTLP_ENABLED 照旧。
-  #   如需 Jaeger v2，建议单独开 jaegertracing/jaeger:2.0.0 并挂自定义 config。
-  # ================================================================
-  jaeger:
-    image: jaegertracing/all-in-one:1.60
-    container_name: yunxi-jaeger
-    ports:
-      - "16686:16686"   # UI
-      - "4317:4317"     # OTLP gRPC
-      - "4318:4318"     # OTLP HTTP
-      - "14250:14250"   # Jaeger gRPC
-    environment:
-      - COLLECTOR_OTLP_ENABLED=true
-    restart: unless-stopped
-
-  # ================================================================
-  # Kibana: 日志检索 UI (C-8)，复用 yunxi-es
-  # UI: http://localhost:5601
-  # ================================================================
-  kibana:
-    image: docker.elastic.co/kibana/kibana:8.17.0
-    container_name: yunxi-kibana
-    ports:
-      - "5601:5601"
-    environment:
-      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
-      - XPACK_SECURITY_ENABLED=false
-    volumes:
-      - D:/dockervolume/kibana:/usr/share/kibana/data
-    depends_on:
-      - elasticsearch
-    restart: unless-stopped
-
-  # ================================================================
-  # Filebeat: 容器日志采集 → ES filebeat-yunxi-* (C-8)
-  # 通过 Docker autodiscover + hints，只捕获 yunxi-* 容器
-  # ================================================================
-  filebeat:
-    image: docker.elastic.co/beats/filebeat:8.17.0
-    container_name: yunxi-filebeat
-    user: root
-    command: ["--strict.perms=false"]
-    volumes:
-      - ./filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
-      - //var/run/docker.sock:/var/run/docker.sock:ro
-      - //var/lib/docker/containers:/var/lib/docker/containers:ro
-      - D:/dockervolume/filebeat:/usr/share/filebeat/data
-    depends_on:
-      - elasticsearch
-      - kibana
     restart: unless-stopped
 
   # ================================================================

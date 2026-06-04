@@ -11,7 +11,7 @@ anyio BackgroundTask 穿透延迟（Starlette 作者本人承认的 slow path）
 包含：
 - RequestIdMiddleware:      注入 X-Request-Id + contextvars，打通全链路 trace
 - GlobalExceptionMiddleware:  未捕获异常统一包装为 500 JSON
-- CircuitBreakerMiddleware:   滑动窗口熔断，bypass /health /metrics
+- CircuitBreakerMiddleware:   滑动窗口熔断，bypass /health
 - RateLimitMiddleware:        Redis 滑动窗口限流（B-8）
 - IdempotencyMiddleware:      Idempotency-Key 请求去重（B-9）
 """
@@ -198,8 +198,8 @@ class CircuitBreakerMiddleware:
     如果系统连续报错，直接“跳闸”，防止下游系统（如大模型 API）挂掉时把自己的服务器也拖死。
     """
 
-    # 这些路径不参与熔断（比如健康检查，否则熔断后 K8s 会认为你死了）
-    BYPASS_PREFIXES = ("/metrics", "/health", "/docs", "/openapi.json", "/redoc")
+    # 这些路径不参与熔断（比如健康检查）
+    BYPASS_PREFIXES = ("/health", "/docs", "/openapi.json", "/redoc")
     BYPASS_EXACT = ("/",)
 
     def __init__(

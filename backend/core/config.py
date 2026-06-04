@@ -102,12 +102,13 @@ class Settings(BaseSettings):
     KAFKA_CONSUMER_GROUP: str = "yunxi-archive-worker"
     KAFKA_MAX_RETRY: int = 3                           # 消费失败重试次数，超过进入 DLQ
 
-    # OpenTelemetry 配置 (C-7)
-    OTEL_ENABLED: bool = True                         # 未开启时 tracing 为 no-op
-    OTEL_SERVICE_NAME: str = "yunxi-agent"
-    OTEL_ENVIRONMENT: str = "dev"
-    OTEL_EXPORTER_OTLP_ENDPOINT: str = "http://localhost:4317"  # Jaeger OTLP gRPC
-    OTEL_EXPORTER_TYPE: str = "otlp"                   # otlp | console
+    # Langfuse LLM 可观测性（Cloud SaaS）
+    # 三个变量全部设置时启用；任一缺失则进入 no-op 模式
+    LANGFUSE_PUBLIC_KEY: str = ""
+    LANGFUSE_SECRET_KEY: str = ""
+    LANGFUSE_HOST: str = "https://cloud.langfuse.com"
+    LANGFUSE_SERVICE_NAME: str = "yunxi-agent"
+    LANGFUSE_ENVIRONMENT: str = "dev"
 
     # 历史记忆检索配置
     MEMORY_CHUNK_SIZE: int = 512          # 文本分块大小 (tokens)

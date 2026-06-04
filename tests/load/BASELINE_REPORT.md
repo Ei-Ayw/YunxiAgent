@@ -222,7 +222,7 @@ ensure_user=3-22ms, insert_session=2-12ms, redis_set=0-23ms, total=7-172ms
 
 1. **[高 ROI]** 把 5 层 BaseHTTPMiddleware 改为纯 ASGI middleware — 预期 QPS 直接 3-5x 提升（18 → 60-90）
 2. **[高 ROI]** 修 SSE `'coroutine' object is not iterable`（chat_router.py:101）— chat/stream 才能真用
-3. **[中 ROI]** 启动 Kafka + Jaeger（换镜像源，如 nexus-intl 或 ghcr.io）
+3. **[中 ROI]** 启动 Kafka（换镜像源，如 nexus-intl 或 ghcr.io）；可观测性已统一走 Langfuse Cloud，无需再起 Jaeger
 4. **[中 ROI]** 解决 MCP Python 3.13 兼容：降级 3.11 或重写 `_listen_stderr`
 5. **[低 ROI]** 加 LLM Profile 压测（`LLM_LOAD=true`）拿端到端首 Token P99
 6. **[低 ROI]** 开限流+幂等做对比压测验证中间件损耗具体数字
