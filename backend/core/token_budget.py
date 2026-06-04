@@ -6,6 +6,44 @@
 每一层（系统提示词、用户记忆、近期会话、历史检索、用户输入、模型输出）
 都有独立的 Token 上限，组装时按优先级从高到低填充，从物理上保证永远不超限。
 """
+"""
+核心特点：
+
+1. 严格分层
+
+系统提示词（System Prompt）
+用户偏好记忆（User Memory）
+近期会话（Recent Turns）
+历史检索（Retrieval）
+当前用户输入（Current Input）
+模型输出（Output）
+每一层都有独立的 Token 上限，层层递减，就像一个多层蛋糕，每一层都切分得明明白白。
+
+2. 动态弹性
+
+最妙的是 retrieval_budget 这个属性。它的计算方式是：
+
+retrieval_budget = total_window - sum(所有其他层)
+这意味着检索空间不再是一个固定值，而是一个动态弹性空间。
+
+当使用大窗口模型（如 128K）时：
+
+各层预算不变，但因为总窗口变大了，retrieval_budget 会自动暴涨。
+检索可以从以前的几条记录，变成几百条记录，甚至更多。
+当使用小窗口模型时：
+
+retrieval_budget 会变小，但永远不会为负。
+这就像财务预算，固定开支不变，收入（总窗口）大了，可用于灵活开支（检索）的预算自然就多了。
+
+3. 绝对安全
+
+由于是按优先级从高到低填充，填满一层就进下一层，
+检索空间又是最后计算出来的弹性值，物理上不可能超限。
+你永远不需要在 assembly_prompt 时去手动截断检索结果，
+只需要把 retriever 生成的所有历史都塞进去，预算管理模块会自动帮你刹车。
+
+4. 多模型适配
+"""
 from dataclasses import dataclass, field
 from typing import Dict
 
@@ -69,6 +107,8 @@ class TokenBudget:
         budget = max(0, self.total_window - fixed)
         return budget
 
+    # @property 是 Python 中非常著名且好用的一个装饰器（Decorator）。
+    # 它的核心作用是：把一个“方法（函数）”伪装成一个普通的“属性（变量）”。
     @property
     def input_budget(self) -> int:
         """可用于输入的总 Token 预算（= 总窗口 - 输出预留）"""

@@ -25,22 +25,22 @@ from backend.services.agent_orchestrator import AgentOrchestrator
 from backend.services.tool_manager import discover_tools, registry
 
 # ---------------------------------------------------------------------------
-# 全局单例 (由 lifespan 异步初始化)
+# 全局单例对象 (初始为 None，由 main.py 的 lifespan 钩子函数统一初始化)
 # ---------------------------------------------------------------------------
-global_memory = None
-global_zhipu_provider = None
-global_agent_orchestrator = None
-global_user_memory = None
-global_embedding_service = None
-global_session_compactor = None
-global_history_retriever = None
-global_context_assembler = None
+global_memory = None               # 全局对话上下文记忆管理器
+global_zhipu_provider = None       # 智谱大模型调用接口
+global_agent_orchestrator = None   # Agent 核心调度编排器
+global_user_memory = None          # 用户长期偏好记忆
+global_embedding_service = None    # 文本向量化服务
+global_session_compactor = None    # 会话历史自动压缩工具
+global_history_retriever = None    # 历史记忆检索器（从数据库查旧记录）
+global_context_assembler = None    # 上下文组装器（把各种记忆拼成给 AI 的提示词）
 
 
 async def initialize_global_dependencies():
     """
     异步初始化全局依赖。
-    由 main.py 的 lifespan 调用，确保只初始化一次。
+    这个函数由 main.py 的 lifespan 调用，确保服务器启动时只跑一次。
     
     初始化顺序（依赖关系决定）:
     1. 工具自动发现
@@ -54,13 +54,14 @@ async def initialize_global_dependencies():
     global global_session_compactor, global_history_retriever
     global global_context_assembler
     
+    # 防止重复初始化（如果已经初始化过了，直接返回）
     if global_memory is not None:
         return
 
-    # 1. 自动发现基础工具
+    # 1. 自动发现基础工具（扫描插件文件夹里的所有工具函数）
     discover_tools()
     
-    # 2. 基础服务实例化
+    # 2. 实例化最基础的服务（不依赖别人的）
     global_memory = MemoryManager()
     global_zhipu_provider = ZhipuLLMProvider(
         api_key=settings.ZHIPU_API_KEY,
@@ -71,7 +72,7 @@ async def initialize_global_dependencies():
         model=settings.EMBEDDING_MODEL,
     )
     
-    # 3. 三层记忆系统实例化
+    # 3. 实例化三层记忆系统（需要用到上面的基础服务）
     global_user_memory = UserMemoryStore()
     global_session_compactor = SessionCompactor(
         llm_provider=global_zhipu_provider,
@@ -79,10 +80,10 @@ async def initialize_global_dependencies():
     global_history_retriever = HistoryRetriever(
         embedding_service=global_embedding_service,
     )
-    # 初始化 ES 连接 (如果 ES 不可用会自动降级)
+    # 初始化 Elasticsearch 连接（用于检索海量历史）
     await global_history_retriever.initialize()
     
-    # 4. 上下文组装器
+    # 4. 实例化上下文组装器（它把所有的记忆模块都整合在一起）
     global_context_assembler = ContextAssembler(
         memory=global_memory,
         user_memory=global_user_memory,
@@ -90,7 +91,7 @@ async def initialize_global_dependencies():
         history_retriever=global_history_retriever,
     )
     
-    # 5. Agent 编排器
+    # 5. 实例化 Agent 编排器（这是最顶层的逻辑控制中心）
     global_agent_orchestrator = AgentOrchestrator(
         llm_provider=global_zhipu_provider,
         memory=global_memory,
@@ -101,29 +102,34 @@ async def initialize_global_dependencies():
     logger.info("全局依赖注入容器 v2.0 异步初始化完成 (三层记忆系统已就绪)")
 
 
+# ---------------------------------------------------------------------------
+# 以下是 FastAPI 的“依赖注入”函数，供路由层使用。
+# 例如：async def chat(orchestrator = Depends(get_agent_orchestrator))
+# ---------------------------------------------------------------------------
+
 def get_agent_orchestrator() -> AgentOrchestrator:
-    """依赖注入: 获取 Agent 编排器实例"""
+    """获取全局唯一的 Agent 编排器"""
     if global_agent_orchestrator is None:
-        raise RuntimeError("Dependencies not initialized. Call initialize_global_dependencies first.")
+        raise RuntimeError("依赖尚未初始化。请检查 main.py 是否正确调用了 initialize_global_dependencies。")
     return global_agent_orchestrator
 
 
 def get_memory_manager() -> MemoryManager:
-    """依赖注入: 获取记忆管理器实例"""
+    """获取全局唯一的记忆管理器"""
     if global_memory is None:
-        raise RuntimeError("Dependencies not initialized. Call initialize_global_dependencies first.")
+        raise RuntimeError("依赖尚未初始化。")
     return global_memory
 
 
 def get_user_memory() -> UserMemoryStore:
-    """依赖注入: 获取用户偏好记忆存储器实例"""
+    """获取用户长期偏好记忆实例"""
     if global_user_memory is None:
-        raise RuntimeError("Dependencies not initialized. Call initialize_global_dependencies first.")
+        raise RuntimeError("依赖尚未初始化。")
     return global_user_memory
 
 
 def get_context_assembler() -> ContextAssembler:
-    """依赖注入: 获取上下文组装器实例"""
+    """获取上下文组装器实例"""
     if global_context_assembler is None:
-        raise RuntimeError("Dependencies not initialized. Call initialize_global_dependencies first.")
+        raise RuntimeError("依赖尚未初始化。")
     return global_context_assembler

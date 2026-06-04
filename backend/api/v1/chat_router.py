@@ -81,24 +81,38 @@ async def chat_stream(
             temperature=payload.temperature,
         )
 
+        pending_next = None
         try:
             while True:
-                # 使用 wait_for 实现心跳机制
-                try:
-                    # 尝试在 15s 内获取下一个 chunk
-                    chunk = await asyncio.wait_for(chat_gen.__anext__(), timeout=15.0)
-                    yield chunk
-                except asyncio.TimeoutError:
-                    # 如果 15s 没动静，发送一个 SSE 注释心跳，防止 Nginx/负载均衡超时断开
+                if pending_next is None:
+                    pending_next = asyncio.create_task(chat_gen.__anext__())
+
+                done, _ = await asyncio.wait({pending_next}, timeout=15.0)
+
+                if not done:
                     if await req.is_disconnected():
                         logger.info(f"检测到客户端断开连接，停止会话 {payload.session_id[:8]}")
+                        pending_next.cancel()
                         break
                     yield ": ping\n\n"
+                    continue
+
+                try:
+                    chunk = pending_next.result()
                 except StopAsyncIteration:
-                    # 生成器结束
                     break
+                finally:
+                    pending_next = None
+
+                yield chunk
         except Exception as e:
-            logger.error(f"SSE 流发生异常: {str(e)}")
-            yield f"data: {{\"type\": \"error\", \"content\": \"{str(e)}\"}}\n\n"
+            import json
+            err_text = str(e)
+            logger.error(f"SSE 流发生异常: {err_text}")
+            yield f"data: {json.dumps({'error': err_text}, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+        finally:
+            if pending_next is not None and not pending_next.done():
+                pending_next.cancel()
 
     return StreamingResponse(sse_generator(), media_type="text/event-stream")

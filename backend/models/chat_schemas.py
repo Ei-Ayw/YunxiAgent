@@ -6,7 +6,8 @@
 已增加对会话列表与消息载入的支持。
 """
 from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, Field
+from datetime import datetime
+from pydantic import BaseModel, Field, ConfigDict
 
 
 class ChatPromptRequest(BaseModel):
@@ -32,11 +33,15 @@ class MessageSchema(BaseModel):
     content: Optional[str]
     tool_calls: Optional[List[Dict[str, Any]]] = None
     tool_call_id: Optional[str] = None
+    name: Optional[str] = None
 
 
 class SessionSchema(BaseModel):
-    """会话摘要模型"""
+    """会话摘要模型（适配 PG sessions 表列）"""
+    model_config = ConfigDict(from_attributes=True)
+
     id: str
-    name: str = "新会话"
-    created_at: str
-    updated_at: str
+    user_id: Optional[str] = None
+    title: str = "新会话"
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None

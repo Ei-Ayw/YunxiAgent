@@ -1,57 +1,33 @@
 """
 模块: search_tools
 
-功能描述: 联网搜索技能编排器。
-按 SEARCH_PROVIDERS_ORDER 配置依次尝试多家搜索源，任意一家成功即返回；
-全部失败时给出统一的友好错误文案。
+功能描述: 联网搜索工具（智谱 Web Search API）。
+调用官方 /paas/v4/web_search 接口，返回结构化网页结果。
 """
-import asyncio
 import time
-from typing import List
+from typing import Any, Dict, List
 
 from backend.core.config import settings
 from backend.core.interfaces.base_tool import BaseTool
 from backend.core.logger import logger
 from backend.services.tool_manager import registry
-from backend.services.tools.search_providers import (
-    PROVIDER_REGISTRY,
-    SearchProvider,
-    SearchResult,
-)
 
-MAX_RESULTS_LIMIT = 20
-# 整次 web_search 调用的硬上限（秒）。单个 provider 超时由 provider 自己控制，
-# 这里是兜底：即使所有 provider 都 hang，也不会让用户等超过此时长。
-OVERALL_TIMEOUT_SEC = 15.0
-# 单条结果字段长度截断：防搜索结果内的 prompt injection + 节省 LLM token
+try:
+    import httpx
+    _HTTPX_OK = True
+except ImportError:
+    httpx = None  # type: ignore[assignment]
+    _HTTPX_OK = False
+
+
+MAX_RESULTS_LIMIT = 50
+QUERY_MAX_LEN = 70
 TITLE_MAX_LEN = 200
 SNIPPET_MAX_LEN = 500
 
 
 class WebSearchTool(BaseTool):
-    """多源轮换的联网搜索工具"""
-
-    def __init__(self) -> None:
-        self._providers: List[SearchProvider] = self._build_providers()
-        if not self._providers:
-            logger.warning("未启用任何联网搜索 Provider，web_search 将始终返回失败")
-
-    @staticmethod
-    def _build_providers() -> List[SearchProvider]:
-        order = [p.strip().lower() for p in settings.SEARCH_PROVIDERS_ORDER.split(",") if p.strip()]
-        providers: List[SearchProvider] = []
-        for key in order:
-            cls = PROVIDER_REGISTRY.get(key)
-            if cls is None:
-                logger.warning(f"未知的搜索 Provider 名称: {key}，已忽略")
-                continue
-            instance = cls()
-            if not instance.is_available():
-                logger.info(f"Provider [{key}] 不可用（依赖或配置缺失），已跳过")
-                continue
-            providers.append(instance)
-        logger.info(f"联网搜索启用顺序: {[p.name for p in providers]}")
-        return providers
+    """智谱官方 Web Search 工具"""
 
     @property
     def name(self) -> str:
@@ -59,7 +35,7 @@ class WebSearchTool(BaseTool):
 
     @property
     def description(self) -> str:
-        return "执行联网搜索（多源自动轮换）。当需要查询实时新闻、最新技术文档或模型知识库之外的信息时调用。"
+        return "执行联网搜索（智谱 Web Search API）。适用于最新资讯、网页信息与时效性内容查询。"
 
     @property
     def parameters(self) -> dict:
@@ -68,101 +44,170 @@ class WebSearchTool(BaseTool):
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "搜索关键词或短语",
+                    "description": "搜索关键词（兼容字段）",
+                },
+                "search_query": {
+                    "type": "string",
+                    "description": "搜索关键词（官方字段，建议不超过70字符）",
                 },
                 "max_results": {
                     "type": "integer",
-                    "description": "返回的结果数量 (默认 5)",
-                    "default": 5,
+                    "description": "返回结果数量（兼容字段，1-50）",
+                    "default": 10,
+                },
+                "count": {
+                    "type": "integer",
+                    "description": "返回结果数量（官方字段，1-50）",
+                    "default": 10,
+                },
+                "search_engine": {
+                    "type": "string",
+                    "description": "搜索引擎：search_std/search_pro/search_pro_sogou/search_pro_quark",
+                    "default": "search_std",
+                },
+                "search_intent": {
+                    "type": "boolean",
+                    "description": "是否启用意图识别",
+                    "default": False,
+                },
+                "search_domain_filter": {
+                    "type": "string",
+                    "description": "白名单域名过滤，如 www.example.com",
+                },
+                "search_recency_filter": {
+                    "type": "string",
+                    "description": "时间过滤：oneDay/oneWeek/oneMonth/oneYear/noLimit",
+                    "default": "noLimit",
+                },
+                "content_size": {
+                    "type": "string",
+                    "description": "内容粒度：medium/high",
+                    "default": "medium",
+                },
+                "request_id": {
+                    "type": "string",
+                    "description": "请求唯一标识",
+                },
+                "user_id": {
+                    "type": "string",
+                    "description": "终端用户ID（6-128字符）",
                 },
             },
-            "required": ["query"],
+            "required": [],
         }
 
     async def execute(self, **kwargs) -> str:
-        # 防御非字符串 query（如 LLM 传了数字或列表时 .strip() 会崩）
-        raw_query = kwargs.get("query")
-        query = str(raw_query).strip() if raw_query is not None else ""
-        raw_max = kwargs.get("max_results", 5)
+        if not _HTTPX_OK:
+            return "搜索失败: 缺少 httpx 依赖。"
+        if not settings.ZHIPU_API_KEY:
+            return "搜索失败: 未配置 ZHIPU_API_KEY。"
 
+        query = str(kwargs.get("search_query") or kwargs.get("query") or "").strip()
         if not query:
             return "错误: 请提供搜索关键词。"
+        if len(query) > QUERY_MAX_LEN:
+            logger.info(f"web_search query 超长({len(query)})，已截断至 {QUERY_MAX_LEN}")
+            query = query[:QUERY_MAX_LEN]
 
+        raw_count = kwargs.get("count", kwargs.get("max_results", settings.ZHIPU_WEB_SEARCH_COUNT))
         try:
-            max_results = int(raw_max)
+            count = int(raw_count)
         except (TypeError, ValueError):
-            return "错误: max_results 必须为正整数。"
-        if max_results < 1:
-            return "错误: max_results 必须为正整数。"
-        if max_results > MAX_RESULTS_LIMIT:
-            logger.info(f"max_results={max_results} 超过上限 {MAX_RESULTS_LIMIT}，已截断")
-            max_results = MAX_RESULTS_LIMIT
+            return "错误: count/max_results 必须为整数。"
+        if count < 1:
+            return "错误: count/max_results 必须 >= 1。"
+        if count > MAX_RESULTS_LIMIT:
+            count = MAX_RESULTS_LIMIT
 
-        if not self._providers:
-            return "搜索失败: 未配置可用的搜索源，请检查 SEARCH_PROVIDERS_ORDER。"
+        search_engine = str(kwargs.get("search_engine") or settings.ZHIPU_WEB_SEARCH_ENGINE).strip() or "search_std"
+        search_intent = bool(kwargs.get("search_intent", settings.ZHIPU_WEB_SEARCH_INTENT))
+        search_recency_filter = str(kwargs.get("search_recency_filter") or settings.ZHIPU_WEB_SEARCH_RECENCY_FILTER).strip()
+        content_size = str(kwargs.get("content_size") or settings.ZHIPU_WEB_SEARCH_CONTENT_SIZE).strip()
+        search_domain_filter = str(kwargs.get("search_domain_filter") or "").strip()
 
-        # 整次调用包一层总体超时，防止 provider 全部 hang 导致用户无限等待
+        payload: Dict[str, Any] = {
+            "search_query": query,
+            "search_engine": search_engine,
+            "search_intent": search_intent,
+            "count": count,
+            "search_recency_filter": search_recency_filter,
+            "content_size": content_size,
+            "request_id": str(kwargs.get("request_id") or f"ws_{int(time.time() * 1000)}"),
+        }
+        if search_domain_filter:
+            payload["search_domain_filter"] = search_domain_filter
+
+        user_id = str(kwargs.get("user_id") or "").strip()
+        if user_id and 6 <= len(user_id) <= 128:
+            payload["user_id"] = user_id
+
+        headers = {
+            "Authorization": f"Bearer {settings.ZHIPU_API_KEY}",
+            "Content-Type": "application/json",
+        }
+
         try:
-            return await asyncio.wait_for(
-                self._search_with_fallback(query, max_results),
-                timeout=OVERALL_TIMEOUT_SEC,
-            )
-        except asyncio.TimeoutError:
-            logger.error(f"web_search 总体超时 (> {OVERALL_TIMEOUT_SEC}s): {query!r}")
-            return "搜索失败: 联网搜索响应超时，请稍后再试。"
+            async with httpx.AsyncClient(timeout=settings.ZHIPU_WEB_SEARCH_TIMEOUT_SEC) as client:
+                resp = await client.post(settings.ZHIPU_WEB_SEARCH_URL, headers=headers, json=payload)
 
-    async def _search_with_fallback(self, query: str, max_results: int) -> str:
-        any_provider_responded = False
-        for provider in self._providers:
-            started = time.perf_counter()
-            try:
-                results = await provider.search(query, max_results)
-            except Exception as e:
-                elapsed_ms = int((time.perf_counter() - started) * 1000)
-                logger.warning(
-                    f"[{provider.name}] 搜索失败 ({elapsed_ms}ms): {e}，尝试下一个源",
-                    exc_info=True,
-                )
-                continue
+            if resp.status_code >= 400:
+                detail = ""
+                try:
+                    err = resp.json()
+                    detail = (err.get("error") or {}).get("message") or err.get("message") or ""
+                except Exception:
+                    detail = resp.text[:200]
+                return f"搜索失败: HTTP {resp.status_code}{(' - ' + detail) if detail else ''}"
 
-            elapsed_ms = int((time.perf_counter() - started) * 1000)
-            any_provider_responded = True
-            if not results:
-                logger.info(f"[{provider.name}] 查询无结果 ({elapsed_ms}ms)，尝试下一个源")
-                continue
-
-            logger.info(f"[{provider.name}] 命中 {len(results)} 条结果 ({elapsed_ms}ms)")
-            return self._format_results(results)
-
-        if any_provider_responded:
-            return "未找到相关搜索结果。"
-        return "搜索失败: 联网搜索暂时不可用，我可以基于已有知识先帮您分析，或稍后再试。"
+            data = resp.json()
+            return self._format_results(data)
+        except Exception as e:
+            logger.error(f"web_search 调用智谱接口异常: {e}", exc_info=True)
+            return f"搜索失败: {e}"
 
     @staticmethod
     def _truncate(text: str, max_len: int) -> str:
-        if len(text) <= max_len:
-            return text
-        return text[:max_len] + "…"
+        t = str(text or "")
+        return t if len(t) <= max_len else (t[:max_len] + "…")
 
     @classmethod
-    def _format_results(cls, results: List[SearchResult]) -> str:
-        blocks = []
-        for r in results:
-            title = cls._truncate(r.title, TITLE_MAX_LEN)
-            snippet = cls._truncate(r.snippet, SNIPPET_MAX_LEN)
-            parts = [f"标题: {title}", f"链接: {r.url}", f"摘要: {snippet}"]
-            if r.provider:
-                parts.append(f"来源: {r.provider}")
-            blocks.append("\n".join(parts) + "\n")
-        return "\n---\n".join(blocks)
+    def _format_results(cls, data: Dict[str, Any]) -> str:
+        intent_rows = data.get("search_intent") or []
+        intent_line = ""
+        if isinstance(intent_rows, list) and intent_rows:
+            first = intent_rows[0] if isinstance(intent_rows[0], dict) else {}
+            intent = first.get("intent") or ""
+            keywords = first.get("keywords") or ""
+            if intent or keywords:
+                intent_line = f"意图: {intent or '-'} | 关键词: {keywords or '-'}"
 
-    async def close(self) -> None:
-        """释放所有 provider 持有的资源。应用停机时调用；测试结束也应调用。"""
-        for provider in self._providers:
-            try:
-                await provider.close()
-            except Exception as e:
-                logger.warning(f"[{provider.name}] close 失败: {e}")
+        results = data.get("search_result") or []
+        if not isinstance(results, list) or not results:
+            return "未找到相关搜索结果。"
+
+        blocks: List[str] = []
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            title = cls._truncate(item.get("title") or "", TITLE_MAX_LEN)
+            link = item.get("link") or ""
+            snippet = cls._truncate(item.get("content") or "", SNIPPET_MAX_LEN)
+            media = item.get("media") or ""
+            publish_date = item.get("publish_date") or ""
+
+            lines = [f"标题: {title}", f"链接: {link}", f"摘要: {snippet}"]
+            if media:
+                lines.append(f"站点: {media}")
+            if publish_date:
+                lines.append(f"发布时间: {publish_date}")
+            blocks.append("\n".join(lines))
+
+        if not blocks:
+            return "未找到相关搜索结果。"
+
+        if intent_line:
+            return intent_line + "\n\n" + "\n---\n".join(blocks)
+        return "\n---\n".join(blocks)
 
 
 registry.register(WebSearchTool())

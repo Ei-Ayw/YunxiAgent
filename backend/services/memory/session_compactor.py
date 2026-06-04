@@ -7,7 +7,7 @@
 仅保留最近 N 轮原文，确保会话窗口始终在预算之内。
 
 设计要点:
-- 压缩摘要缓存在 SQLite session_summaries 表中，避免重复压缩
+- 压缩摘要缓存在 session_summaries 表中，避免重复压缩
 - 压缩时提取 topic 标签和时间范围，供历史检索使用
 - 工具调用的 observation 只保留结论性信息，丢弃原始 JSON
 """
@@ -74,6 +74,11 @@ class SessionCompactor:
         if not all_messages:
             return []
 
+        # 过滤非 LLM 标准角色，避免传入非法 role（如 trace）
+        all_messages = [m for m in all_messages if m.get("role") in ["system", "user", "assistant", "tool"]]
+        if not all_messages:
+            return []
+
         # 计算全量消息的 Token 数
         total_tokens = count_messages(all_messages)
         
@@ -99,7 +104,7 @@ class SessionCompactor:
             return self._hard_truncate_messages(all_messages, max_tokens)
 
         # 尝试从缓存获取摘要
-        cached_summary = self._get_cached_summary(session_id, len(older_messages))
+        cached_summary = await self._get_cached_summary(session_id, len(older_messages))
         
         if cached_summary:
             summary_text = cached_summary
@@ -108,7 +113,7 @@ class SessionCompactor:
             # 调用 LLM 执行压缩
             summary_text = await self._compress_messages(older_messages, summary_budget)
             if summary_text:
-                self._cache_summary(session_id, summary_text, len(older_messages))
+                await self._cache_summary(session_id, summary_text, len(older_messages))
 
         # 组装结果：摘要 + 最近轮次
         result = []
@@ -278,15 +283,15 @@ class SessionCompactor:
         
         return "\n".join(lines)
 
-    def _get_cached_summary(self, session_id: str, message_count: int) -> Optional[str]:
+    async def _get_cached_summary(self, session_id: str, message_count: int) -> Optional[str]:
         """
-        从 SQLite 缓存获取会话摘要。
+        从 PostgreSQL 缓存获取会话摘要。
         只有当消息数量未增加时才使用缓存（即没有新消息需要压缩）。
         """
         try:
-            row = db.fetch_one(
-                "SELECT summary_text, message_count FROM session_summaries WHERE session_id = ?",
-                (session_id,)
+            row = await db.fetch_one(
+                "SELECT summary_text, message_count FROM session_summaries WHERE session_id = :session_id",
+                {"session_id": session_id}
             )
             if row and row["message_count"] >= message_count:
                 return row["summary_text"]
@@ -294,7 +299,7 @@ class SessionCompactor:
             logger.warning(f"读取摘要缓存失败: {str(e)}")
         return None
 
-    def _cache_summary(self, session_id: str, summary: str, message_count: int):
+    async def _cache_summary(self, session_id: str, summary: str, message_count: int):
         """将压缩摘要写入 SQLite 缓存。"""
         # 从摘要中提取 topic 和时间范围
         topic = ""
@@ -306,11 +311,23 @@ class SessionCompactor:
                 time_range = line.replace("[时间范围:", "").replace("]", "").strip()
 
         try:
-            db.execute(
-                """INSERT OR REPLACE INTO session_summaries 
+            await db.execute(
+                """INSERT INTO session_summaries 
                    (session_id, summary_text, topic, time_range, message_count, updated_at) 
-                   VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)""",
-                (session_id, summary, topic, time_range, message_count)
+                   VALUES (:session_id, :summary, :topic, :time_range, :message_count, CURRENT_TIMESTAMP)
+                   ON CONFLICT (session_id) DO UPDATE SET 
+                   summary_text = EXCLUDED.summary_text,
+                   topic = EXCLUDED.topic,
+                   time_range = EXCLUDED.time_range,
+                   message_count = EXCLUDED.message_count,
+                   updated_at = CURRENT_TIMESTAMP""",
+                {
+                    "session_id": session_id,
+                    "summary": summary,
+                    "topic": topic,
+                    "time_range": time_range,
+                    "message_count": message_count
+                }
             )
             logger.debug(f"摘要缓存已更新: {session_id[:8]} (topic={topic})")
         except Exception as e:

@@ -92,7 +92,7 @@ const quickStarts = [
             <!-- Messages -->
             <MessageBubble
               v-for="(msg, index) in chatStore.currentMessages"
-              :key="index"
+              :key="msg._uiKey || index"
               :message="msg"
               :is-typing="
                 chatStore.isLoading &&

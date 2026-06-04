@@ -42,6 +42,10 @@ def setup_tracing(app=None):
     初始化 OTel TracerProvider 并启用常用 instrumentor。
     幂等：重复调用自动跳过。
     未启用时为 no-op，不影响服务启动。
+    保证了这个函数被调用多少次都没关系。
+    一旦初始化成功，_tracer_initialized 就会变成 True，
+    后续的调用会直接 return 退出。
+    这在一些可能会被多次执行启动流程的框架中非常安全。
     """
     global _tracer_initialized
     if _tracer_initialized:
@@ -107,6 +111,13 @@ def _instrument_fastapi(app):
 def _instrument_redis():
     try:
         from opentelemetry.instrumentation.redis import RedisInstrumentor
+        '''
+        当你在代码里执行了 RedisInstrumentor().instrument() 后：
+        1、这个工具会在底层偷偷拦截（Hook） Python Redis 客户端的所有操作。
+        2、当你的业务代码像平常一样调用 await redis.get("my_key") 时。
+        3、工具会自动在后台帮你生成一个追踪记录，记录下：“你执行了 GET 命令、耗时了多少毫秒、有没有报错”。
+        4、你的业务代码完全不需要修改，依然保持干净。
+        '''
         RedisInstrumentor().instrument()
     except ImportError:
         logger.debug("跳过 Redis 自动插桩 (未安装)")
@@ -127,7 +138,17 @@ def _instrument_elasticsearch():
     except ImportError:
         logger.debug("跳过 Elasticsearch 自动插桩 (未安装)")
 
-
 def get_tracer(name: str = "yunxi"):
-    """获取 Tracer 实例，供业务代码手动打 span 使用"""
+    """
+    获取 Tracer 实例，供业务代码手动打 span (追踪埋点) 使用。
+    
+    使用示例:
+        from backend.core.tracing import get_tracer
+        tracer = get_tracer("my_business_module")
+        
+        async def process_user_msg(msg: str):
+            with tracer.start_as_current_span("ai_generation") as span:
+                span.set_attribute("llm.model_name", "gpt-4")
+                return await llm.chat(msg)
+    """
     return trace.get_tracer(name)

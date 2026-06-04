@@ -43,12 +43,65 @@ class MemoryManager:
     async def create_session(self, user_id: str = "guest_user", title: str = "新会话") -> str:
         session_id = str(uuid.uuid4())
         await db.execute(
+            "INSERT INTO users (id, username) VALUES (:id, :username) ON CONFLICT (id) DO NOTHING",
+            {"id": user_id, "username": user_id}
+        )
+        await db.execute(
             "INSERT INTO sessions (id, user_id, title) VALUES (:id, :user_id, :title)",
             {"id": session_id, "user_id": user_id, "title": title}
         )
         await session_cache.set_messages(session_id, [])
         self.trigger_background_tasks(session_id)
         return session_id
+
+    async def try_generate_session_title(self, session_id: str, first_prompt: str) -> None:
+        clean = (first_prompt or "").strip()
+        if not clean:
+            return
+
+        row = await db.fetch_one(
+            "SELECT title FROM sessions WHERE id = :sid",
+            {"sid": session_id}
+        )
+        if not row:
+            return
+
+        current_title = (row.get("title") or "").strip()
+        if current_title and current_title not in ["新会话", "恢复的会话"]:
+            return
+
+        title = ""
+        try:
+            from backend.api.dependencies import global_zhipu_provider
+            provider = global_zhipu_provider
+            if provider:
+                result = await provider.complete(
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": "你是会话标题生成器。基于用户第一句话生成一个简短中文标题，8-16字，不要标点，不要引号。"
+                        },
+                        {"role": "user", "content": clean[:400]},
+                    ],
+                    model="glm-4-flash",
+                    temperature=0.2,
+                    max_tokens=32,
+                )
+                title = (result.get("content") or "").strip()
+        except Exception as e:
+            logger.warning(f"LLM 生成会话标题失败: {e}")
+
+        if not title:
+            title = clean.split("\n", 1)[0][:20].strip()
+
+        title = title.replace("\n", " ").replace('"', '').replace("'", "").strip()[:24]
+        if not title:
+            return
+
+        await db.execute(
+            "UPDATE sessions SET title = :title, updated_at = CURRENT_TIMESTAMP WHERE id = :sid",
+            {"title": title, "sid": session_id}
+        )
 
     async def get_messages(self, session_id: str) -> List[Dict[str, Any]]:
         messages = await session_cache.get_messages(session_id)
@@ -57,13 +110,15 @@ class MemoryManager:
         
         logger.info(f"会话 {session_id[:8]} 缓存未命中，回源加载...")
         rows = await db.fetch_all(
-            "SELECT role, content, tool_calls, tool_call_id, name FROM messages WHERE session_id = :sid ORDER BY id ASC",
+            "SELECT role, content, tool_calls, tool_call_id, name, created_at FROM messages WHERE session_id = :sid ORDER BY id ASC",
             {"sid": session_id}
         )
         
         messages = []
         for row in rows:
             msg = {"role": row["role"], "content": row["content"]}
+            if row.get("created_at"):
+                msg["created_at"] = row["created_at"].isoformat() if hasattr(row["created_at"], "isoformat") else str(row["created_at"])
             if row["tool_calls"]: msg["tool_calls"] = json.loads(row["tool_calls"])
             if row["tool_call_id"]: msg["tool_call_id"] = row["tool_call_id"]
             if row["name"]: msg["name"] = row["name"]
@@ -73,49 +128,116 @@ class MemoryManager:
         return messages
 
     async def add_message(
-        self, 
-        session_id: str, 
-        role: str, 
-        content: Optional[str], 
+        self,
+        session_id: str,
+        role: str,
+        content: Optional[str],
         tool_calls: Optional[List[Dict[str, Any]]] = None
     ) -> None:
         message = {"role": role, "content": content}
-        if tool_calls: message["tool_calls"] = tool_calls
-        
-        await session_cache.add_message(session_id, message)
-        
-        async def _persist():
-            tc_json = json.dumps(tool_calls) if tool_calls else None
+        if tool_calls:
+            message["tool_calls"] = tool_calls
+
+        tc_json = json.dumps(tool_calls) if tool_calls else None
+        try:
+            # 容错：如果前端传来了缓存的旧 session_id，保证其在 sessions 表中存在
+            await db.execute(
+                "INSERT INTO sessions (id, user_id, title) VALUES (:sid, 'guest_user', '恢复的会话') ON CONFLICT (id) DO NOTHING",
+                {"sid": session_id}
+            )
             await db.execute(
                 "INSERT INTO messages (session_id, role, content, tool_calls) VALUES (:sid, :role, :content, :tc)",
                 {"sid": session_id, "role": role, "content": content, "tc": tc_json}
             )
             await db.execute(
-                "UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = :sid", 
+                "UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = :sid",
                 {"sid": session_id}
             )
+
+            cached_messages = await session_cache.get_messages(session_id)
+            if cached_messages is not None:
+                cached_messages.append(message)
+                await session_cache.set_messages(session_id, cached_messages)
+
             self.trigger_background_tasks(session_id)
-            
-        asyncio.create_task(_persist())
+        except Exception as e:
+            logger.error(f"消息持久化失败: {e}")
 
     async def add_message_with_tool_result(
-        self, 
-        session_id: str, 
-        tool_call_id: str, 
-        name: str, 
+        self,
+        session_id: str,
+        tool_call_id: str,
+        name: str,
         content: str
     ) -> None:
         message = {"role": "tool", "content": content, "tool_call_id": tool_call_id, "name": name}
-        await session_cache.add_message(session_id, message)
-        
-        async def _persist():
+        try:
+            await db.execute(
+                "INSERT INTO sessions (id, user_id, title) VALUES (:sid, 'guest_user', '恢复的会话') ON CONFLICT (id) DO NOTHING",
+                {"sid": session_id}
+            )
             await db.execute(
                 "INSERT INTO messages (session_id, role, content, tool_call_id, name) VALUES (:sid, :role, :content, :tcid, :name)",
                 {"sid": session_id, "role": "tool", "content": content, "tcid": tool_call_id, "name": name}
             )
+            await db.execute(
+                "UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = :sid",
+                {"sid": session_id}
+            )
+
+            cached_messages = await session_cache.get_messages(session_id)
+            if cached_messages is not None:
+                cached_messages.append(message)
+                await session_cache.set_messages(session_id, cached_messages)
+
             self.trigger_background_tasks(session_id)
-            
-        asyncio.create_task(_persist())
+        except Exception as e:
+            logger.error(f"工具执行结果持久化失败: {e}")
+
+    async def add_trace_event(
+        self,
+        session_id: str,
+        round_num: int,
+        stage: str,
+        title: str,
+        content: str,
+        status: str = "",
+    ) -> None:
+        payload = {
+            "round": round_num,
+            "stage": stage,
+            "title": title,
+            "content": content,
+            "status": status,
+        }
+        message = {
+            "role": "trace",
+            "content": json.dumps(payload, ensure_ascii=False),
+            "tool_call_id": str(round_num),
+            "name": stage,
+        }
+        try:
+            await db.execute(
+                "INSERT INTO sessions (id, user_id, title) VALUES (:sid, 'guest_user', '恢复的会话') ON CONFLICT (id) DO NOTHING",
+                {"sid": session_id}
+            )
+            await db.execute(
+                "INSERT INTO messages (session_id, role, content, tool_call_id, name) VALUES (:sid, :role, :content, :tcid, :name)",
+                {"sid": session_id, "role": "trace", "content": message["content"], "tcid": str(round_num), "name": stage}
+            )
+            await db.execute(
+                "UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = :sid",
+                {"sid": session_id}
+            )
+
+            cached_messages = await session_cache.get_messages(session_id)
+            if cached_messages is not None:
+                cached_messages.append(message)
+                await session_cache.set_messages(session_id, cached_messages)
+
+            self.trigger_background_tasks(session_id)
+        except Exception as e:
+            logger.error(f"Trace 事件持久化失败: {e}")
 
     async def list_sessions(self, user_id: str = "guest_user") -> List[Dict[str, Any]]:
         rows = await db.fetch_all(

@@ -17,11 +17,18 @@ class Settings(BaseSettings):
     # 智谱大模型 API 密钥
     ZHIPU_API_KEY: str = ""
     # LLM 默认模型标识
-    DEFAULT_MODEL: str = "glm-4.7-flash"
-    # 持久化存储目录
-    DATA_DIR: str = "data"
+    DEFAULT_MODEL: str = "glm-4-flash"
+    # 持久化存储目录（使用绝对路径，避免受启动目录影响）
+    DATA_DIR: str = str(BASE_DIR / "data")
     # 语义化技能目录 (基于 SKILL.md 的文件夹)
-    SKILLS_DIR: str = "data/skills"
+    SKILLS_DIR: str = str(BASE_DIR / "data" / "skills")
+    # Skills 路由与按需加载
+    SKILL_ROUTING_ENABLED: bool = True
+    SKILL_ROUTING_MAX_CANDIDATES: int = 3
+    SKILL_ROUTED_MAX_TOKENS_TOTAL: int = 1200
+    SKILL_CONTEXT_TTL_SEC: int = 900
+    SKILL_CONTEXT_CACHE_MAX_ITEMS: int = 64
+    SKILL_ROUTING_MIN_SCORE: int = 1
 
     # Agent 默认系统提示词
     DEFAULT_SYSTEM_PROMPT: str = "你是由云熙开发的强大 Agent 助手。请遵循 ReAct 思路通过工具回答问题。"
@@ -33,9 +40,17 @@ class Settings(BaseSettings):
     # 安全配置
     CORS_ORIGINS: list[str] = ["*"]
 
-    # 联网搜索 Provider 触发顺序（逗号分隔，主源在前）
+    # 联网搜索（智谱 Web Search API）
+    ZHIPU_WEB_SEARCH_URL: str = "https://open.bigmodel.cn/api/paas/v4/web_search"
+    ZHIPU_WEB_SEARCH_ENGINE: str = "search_std"
+    ZHIPU_WEB_SEARCH_INTENT: bool = False
+    ZHIPU_WEB_SEARCH_COUNT: int = 10
+    ZHIPU_WEB_SEARCH_RECENCY_FILTER: str = "noLimit"
+    ZHIPU_WEB_SEARCH_CONTENT_SIZE: str = "medium"
+    ZHIPU_WEB_SEARCH_TIMEOUT_SEC: float = 15.0
+
+    # 兼容旧版多源搜索配置（已废弃）
     SEARCH_PROVIDERS_ORDER: str = "ddg,searx"
-    # SearX 公共实例列表（分号分隔），按顺序尝试直至成功；公共实例波动较大，建议自托管覆盖
     SEARX_BASE_URLS: str = "https://paulgo.io;https://priv.au;https://searx.be"
 
     # ======================== 记忆系统配置 ========================
@@ -80,7 +95,7 @@ class Settings(BaseSettings):
     IDEMPOTENCY_INFLIGHT_TTL: int = 30                 # in-flight 锁时长
 
     # Kafka 配置 (B-7 异步归档)
-    KAFKA_ENABLED: bool = False                        # 未开启时回落 retriever 直调
+    KAFKA_ENABLED: bool = True                        # 未开启时回落 retriever 直调
     KAFKA_BOOTSTRAP_SERVERS: str = "localhost:9092"
     KAFKA_ARCHIVE_TOPIC: str = "memory.archive"
     KAFKA_ARCHIVE_DLQ: str = "memory.archive.dlq"
@@ -88,7 +103,7 @@ class Settings(BaseSettings):
     KAFKA_MAX_RETRY: int = 3                           # 消费失败重试次数，超过进入 DLQ
 
     # OpenTelemetry 配置 (C-7)
-    OTEL_ENABLED: bool = False                         # 未开启时 tracing 为 no-op
+    OTEL_ENABLED: bool = True                         # 未开启时 tracing 为 no-op
     OTEL_SERVICE_NAME: str = "yunxi-agent"
     OTEL_ENVIRONMENT: str = "dev"
     OTEL_EXPORTER_OTLP_ENDPOINT: str = "http://localhost:4317"  # Jaeger OTLP gRPC

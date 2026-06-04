@@ -21,7 +21,7 @@ groups:
           description: "YunxiAgent P99 延迟持续 5 分钟超过 3 秒 (当前: {{ $value | humanizeDuration }})"
 
       - alert: YunxiHighErrorRate
-        expr: sum(rate(http_requests_total{job="yunxi-agent-backend",status=~"5.."}[5m])) / sum(rate(http_requests_total{job="yunxi-agent-backend"}[5m])) > 0.01
+        expr: (sum(rate(http_requests_total{job="yunxi-agent-backend",status="5xx"}[5m])) / clamp_min(sum(rate(http_requests_total{job="yunxi-agent-backend"}[5m])), 0.0001)) > 0.01
         for: 5m
         labels:
           severity: critical
@@ -31,7 +31,7 @@ groups:
           description: "YunxiAgent 5xx 错误率 {{ $value | humanizePercentage }} 持续 5 分钟"
 
       - alert: YunxiRateLimitSpike
-        expr: sum(rate(http_requests_total{job="yunxi-agent-backend",status="429"}[5m])) > 5
+        expr: sum(rate(http_requests_total{job="yunxi-agent-backend",status="4xx",handler=~"/api/v1/chat.*"}[5m])) > 5
         for: 5m
         labels:
           severity: warning
@@ -41,7 +41,7 @@ groups:
           description: "/api/v1/chat 限流 429 速率 {{ $value }} req/s，可能遭受恶意刷量或容量不足"
 
       - alert: YunxiCircuitBreakerOpen
-        expr: sum(increase(http_requests_total{job="yunxi-agent-backend",status="503"}[5m])) > 20
+        expr: sum(increase(http_requests_total{job="yunxi-agent-backend",status="5xx",handler=~"/api/v1/chat.*"}[5m])) > 20
         for: 2m
         labels:
           severity: critical
@@ -72,3 +72,51 @@ groups:
         annotations:
           summary: "Prometheus TSDB 序列数膨胀"
           description: "Head series 超过 100 万 ({{ $value }})，可能存在高基数标签"
+
+  # C1 衍生告警：LLM 业务层健康度
+  - name: yunxi-llm
+    interval: 30s
+    rules:
+      - alert: LLMFirstTokenP99High
+        expr: histogram_quantile(0.99, sum(rate(llm_first_token_seconds_bucket[5m])) by (le, model)) > 2
+        for: 5m
+        labels:
+          severity: warning
+          service: yunxi-agent
+          component: llm
+        annotations:
+          summary: "LLM 首 Token P99 > 2s ({{ $labels.model }})"
+          description: "{{ $labels.model }} 的首 Token P99 持续 5 分钟超过 2 秒 (当前: {{ $value | humanizeDuration }})"
+
+      - alert: LLMErrorRateHigh
+        expr: (sum(rate(llm_requests_total{status="error"}[5m])) / clamp_min(sum(rate(llm_requests_total[5m])), 0.0001)) > 0.01
+        for: 5m
+        labels:
+          severity: critical
+          service: yunxi-agent
+          component: llm
+        annotations:
+          summary: "LLM 错误率 > 1%"
+          description: "LLM 调用错误率 {{ $value | humanizePercentage }} 持续 5 分钟，可能 API Key 失效 / 限流 / 下游不可用"
+
+      - alert: LLMDailyCostBudget
+        expr: sum(increase(llm_cost_yuan_total[1d])) > 100
+        for: 10m
+        labels:
+          severity: warning
+          service: yunxi-agent
+          component: cost
+        annotations:
+          summary: "LLM 今日花费超预算"
+          description: "今日 LLM 累计消费 {{ $value }} 元 (阈值: 100 元)，检查是否被刷量或 Prompt 漏接缓存"
+
+      - alert: LLMNoTraffic
+        expr: (sum(rate(llm_requests_total[5m])) or vector(0)) == 0
+        for: 10m
+        labels:
+          severity: info
+          service: yunxi-agent
+          component: llm
+        annotations:
+          summary: "LLM 近 10 分钟无调用"
+          description: "可能业务量下滑，或整条 Agent 链路已断开"

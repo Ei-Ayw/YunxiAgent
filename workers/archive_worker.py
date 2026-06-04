@@ -22,11 +22,13 @@ import signal
 import sys
 from pathlib import Path
 
+from aiokafka.errors import KafkaConnectionError
+
 # 确保项目根目录在 PYTHONPATH
 root_path = str(Path(__file__).resolve().parent.parent)
 if root_path not in sys.path:
     sys.path.insert(0, root_path)
-
+    
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
 from aiokafka.errors import KafkaError
 
@@ -73,7 +75,17 @@ class ArchiveWorker:
             enable_auto_commit=False,
             max_poll_interval_ms=300000,  # 5 分钟：Embedding 可能较慢
         )
-        await self.consumer.start()
+        max_bootstrap_retries = 6
+        for attempt in range(max_bootstrap_retries):
+            try:
+                await self.consumer.start()
+                break
+            except KafkaConnectionError as e:
+                if attempt == max_bootstrap_retries - 1:
+                    raise
+                wait_s = 2 ** attempt
+                logger.warning(f"Kafka bootstrap 失败，{wait_s}s 后重试 ({attempt+1}/{max_bootstrap_retries}): {e}")
+                await asyncio.sleep(wait_s)
 
         # 3. DLQ producer
         self.dlq_producer = AIOKafkaProducer(

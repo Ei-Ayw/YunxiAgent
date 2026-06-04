@@ -59,6 +59,11 @@ class KafkaArchiveProducer:
             logger.info(f"Kafka 归档生产者已启动 (bootstrap={settings.KAFKA_BOOTSTRAP_SERVERS})")
         except Exception as e:
             logger.warning(f"Kafka 生产者启动失败，归档回落直调: {e}")
+            if self._producer is not None:
+                try:
+                    await self._producer.stop()
+                except Exception:
+                    pass
             self._producer = None
             self._started = False
 

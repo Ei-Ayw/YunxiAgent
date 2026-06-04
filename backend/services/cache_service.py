@@ -30,19 +30,24 @@ class CacheService:
         h = hashlib.md5(text.encode("utf-8")).hexdigest()
         return f"cache:{prefix}:{h}"
 
-    async def get_embedding(self, text: str) -> Optional[List[float]]:
+    def _get_key_by_hash(self, prefix: str, text_hash: str) -> str:
+        return f"cache:{prefix}:{text_hash}"
+
+    async def get_embedding(self, text: str, text_hash: str = None) -> Optional[List[float]]:
         """获取向量缓存"""
         client = await self.get_client()
-        key = self._hash_key("emb", text)
+        h = text_hash or hashlib.md5(text.encode("utf-8")).hexdigest()
+        key = self._get_key_by_hash("emb", h)
         val = await client.get(key)
         if val:
             return json.loads(val)
         return None
 
-    async def set_embedding(self, text: str, vector: List[float]):
+    async def set_embedding(self, text: str, vector: List[float], text_hash: str = None):
         """设置向量缓存"""
         client = await self.get_client()
-        key = self._hash_key("emb", text)
+        h = text_hash or hashlib.md5(text.encode("utf-8")).hexdigest()
+        key = self._get_key_by_hash("emb", h)
         await client.set(key, json.dumps(vector), ex=self.default_ttl)
 
     async def get_llm_response(self, prompt_key: str) -> Optional[str]:

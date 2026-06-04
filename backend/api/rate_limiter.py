@@ -16,7 +16,8 @@ B-11b 改造: Redis 客户端经 redis_factory 统一创建，支持 standalone 
 Cluster 模式下 script_load 会由客户端自动广播到所有 master 节点。
 """
 import time
-from typing import Optional, Tuple
+from collections import deque
+from typing import Optional, Tuple, Dict
 
 import redis.asyncio as redis
 
@@ -53,17 +54,18 @@ end
 
 class RateLimiter:
     """
-    Redis 滑动窗口限流器。
-
-    使用方法:
-        allowed, remaining = await rate_limiter.check("uid:123", limit=60, window_sec=60)
-        if not allowed:
-            return 429 response
+    Redis 滑动窗口限流器 + 内存回退机制。
+    
+    设计理念 (B-8, B-11):
+    1. 默认使用 Redis (Lua 脚本) 实现全局精准限流。
+    2. 如果 Redis 故障，自动回退到本地内存限流 (Fail-over to Local)。
     """
 
     def __init__(self):
         self._redis: Optional[RedisLike] = None
         self._script_sha: Optional[str] = None
+        # 本地回退存储：{identifier: deque([timestamp1, timestamp2, ...])}
+        self._local_storage: Dict[str, deque] = {}
 
     async def _client(self) -> RedisLike:
         if self._redis is None:
@@ -71,21 +73,38 @@ class RateLimiter:
         return self._redis
 
     async def _ensure_script(self, client: RedisLike) -> str:
-        """首次调用时加载 Lua 脚本，缓存 SHA 以复用 (cluster 模式下会自动广播到所有 master)"""
+        """首次调用时加载 Lua 脚本，缓存 SHA 以复用"""
         if self._script_sha is None:
             self._script_sha = await client.script_load(_SLIDING_WINDOW_LUA)
         return self._script_sha
+
+    async def _check_local(self, identifier: str, limit: int, window_sec: int) -> Tuple[bool, int]:
+        """
+        内存回退限流逻辑：使用 collections.deque 实现滑动窗口。
+        注意：此模式下多台服务器之间的限流不共享。
+        """
+        now = time.time()
+        if identifier not in self._local_storage:
+            self._local_storage[identifier] = deque()
+        
+        window = self._local_storage[identifier]
+        
+        # 1. 清理窗口外的时间戳
+        while window and now - window[0] > window_sec:
+            window.popleft()
+        
+        # 2. 检查是否超限
+        if len(window) < limit:
+            window.append(now)
+            return True, limit - len(window)
+        else:
+            return False, 0
 
     async def check(
         self, identifier: str, limit: int, window_sec: int
     ) -> Tuple[bool, int]:
         """
         检查指定标识是否允许通过限流。
-
-        :param identifier: 限流维度标识，如 "uid:123" 或 "ip:1.2.3.4"
-        :param limit: 窗口内最大请求数
-        :param window_sec: 窗口秒数
-        :return: (allowed, remaining)；Redis 异常时返回 (True, -1) 执行 fail-open
         """
         try:
             client = await self._client()
@@ -104,11 +123,12 @@ class RateLimiter:
             remaining = int(result[1])
             return allowed, remaining
 
-        except redis.ConnectionError as e:
-            logger.warning(f"限流器 Redis 不可用，fail-open: {e}")
-            return True, -1
+        except (redis.ConnectionError, redis.TimeoutError) as e:
+            logger.warning(f"限流器 Redis 不可用，切换至内存回退模式: {e}")
+            # Redis 挂了，切换到本地内存限流
+            return await self._check_local(identifier, limit, window_sec)
         except Exception as e:
-            logger.error(f"限流器异常，fail-open: {e}", exc_info=True)
+            logger.error(f"限流器未知异常，fail-open: {e}", exc_info=True)
             return True, -1
 
     async def close(self):
@@ -116,6 +136,7 @@ class RateLimiter:
             await self._redis.close()
             self._redis = None
             self._script_sha = None
+        self._local_storage.clear()
 
 
 # 全局单例

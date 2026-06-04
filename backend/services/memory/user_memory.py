@@ -6,7 +6,7 @@
 每个用户对应一个独立的 .md 文件，全局严格限制行数与行长，
 以最小的 Token 开销为 Agent 提供用户画像上下文。
 
-设计约束（来源于面试回答中的 Claude Code 参考）:
+设计约束（参考 Claude Code）:
 - 最多 200 行
 - 每行不超过 200 字符
 - 每条记忆以 "- " 开头的 Markdown 列表格式存储
@@ -25,6 +25,11 @@ class UserMemoryStore:
 
     存储路径: data/user_memory/<user_id>.md
     格式: Markdown 列表，每行一条记忆
+
+    Markdown优点:
+    - 大模型友好：LLM（大模型）本身就非常擅长阅读 Markdown。直接把文件内容读出来塞给 AI，它能理解得非常透彻。
+    - 调试方便：作为开发者，你直接打开 data 文件夹就能看到 Agent 到底记住了用户什么秘密。不需要写 SQL 语句去查表。
+    - 简单可靠：这种“冷数据”（不经常变，但很重要）存在文件里非常稳，不需要维护复杂的数据库连接。
     """
 
     def __init__(self):
@@ -36,6 +41,14 @@ class UserMemoryStore:
 
     def _get_file_path(self, user_id: str) -> str:
         """获取指定用户的记忆文件路径"""
+        """
+        这里为什么要做 safe_id 过滤？
+        这是一个高级安全意识的问题:
+        “既然 user_id 是我们系统生成的，为什么还要做 safe_id 过滤？”
+        1、不信任任何输入：即使是内部生成的 ID，在经过网络传输、路由解析后，也可能被黑客伪造请求进行篡改。
+        2、防止横向越权：如果黑客通过某种漏洞传入了 user_id="../admin"，如果没有 safe_id 过滤，程序就会去读取管理员的记忆文件，造成数据泄露。
+        3、防御性编程 (Defensive Programming)：作为一个底层存储类，它不应该依赖于“上游数据一定是干净的”这个假设。它必须拥有自我保护能力。
+        """
         # 安全处理 user_id，防止路径注入
         safe_id = "".join(c for c in user_id if c.isalnum() or c in ("_", "-"))
         return os.path.join(self.memory_dir, f"{safe_id}.md")
@@ -161,6 +174,7 @@ class UserMemoryStore:
             logger.info(f"已删除用户记忆: {removed[:30]}...")
             return True
         return False
+
 
     def get_stats(self, user_id: str) -> dict:
         """获取用户记忆的统计信息"""

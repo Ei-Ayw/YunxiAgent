@@ -52,6 +52,7 @@ class ContextAssembler:
         user_id: str,
         user_input: str,
         budget: TokenBudget,
+        routed_skill_block: str = "",
     ) -> List[Dict[str, str]]:
         """
         按 Token 预算严格组装完整的 Prompt 消息列表。
@@ -66,7 +67,7 @@ class ContextAssembler:
         budget_log = {}  # 记录每层实际使用的 token 数
 
         # ========== ① 系统提示词 + 动态技能注入 ==========
-        system_content = self._build_system_prompt(budget.system_prompt)
+        system_content = self._build_system_prompt(budget.system_prompt, routed_skill_block)
         messages.append({"role": "system", "content": system_content})
         budget_log["system_prompt"] = count_tokens(system_content)
 
@@ -83,7 +84,8 @@ class ContextAssembler:
             budget_log["user_memory"] = 0
 
         # ========== ③ 近期会话 (滑动窗口 + auto compact) ==========
-        all_messages = self.memory.get_messages(session_id)
+        all_messages = await self.memory.get_messages(session_id)
+        all_messages = [m for m in all_messages if m.get("role") in ["user", "assistant", "tool", "system"]]
         compacted = await self.compactor.get_compacted_messages(
             session_id=session_id,
             all_messages=all_messages,
@@ -141,6 +143,7 @@ class ContextAssembler:
         session_id: str,
         user_id: str,
         budget: TokenBudget,
+        routed_skill_block: str = "",
     ) -> List[Dict[str, str]]:
         """
         为 ReAct 循环中的工具调用后续推理组装上下文。
@@ -158,7 +161,7 @@ class ContextAssembler:
         messages = []
 
         # ① 系统提示词
-        system_content = self._build_system_prompt(budget.system_prompt)
+        system_content = self._build_system_prompt(budget.system_prompt, routed_skill_block)
         messages.append({"role": "system", "content": system_content})
 
         # ② 用户偏好记忆
@@ -173,7 +176,8 @@ class ContextAssembler:
         # ③ 近期会话 (包含了最新的工具调用和结果)
         # 将更多预算分配给会话，因为不需要检索了
         tool_turn_budget = budget.recent_turns + budget.retrieval_budget
-        all_messages = self.memory.get_messages(session_id)
+        all_messages = await self.memory.get_messages(session_id)
+        all_messages = [m for m in all_messages if m.get("role") in ["user", "assistant", "tool", "system"]]
         compacted = await self.compactor.get_compacted_messages(
             session_id=session_id,
             all_messages=all_messages,
@@ -189,15 +193,21 @@ class ContextAssembler:
 
         return messages
 
-    def _build_system_prompt(self, max_tokens: int) -> str:
+    def _build_system_prompt(self, max_tokens: int, routed_skill_block: str = "") -> str:
         """
         构建系统提示词，包含核心指令和动态技能注入。
         在预算内尽量保留完整内容。
         """
         base_prompt = settings.DEFAULT_SYSTEM_PROMPT
         
-        # 动态注入技能指令
-        skill_prompts = skill_manager.get_active_prompts()
+        # 动态注入技能指令（路由开启时仅注入 routed skill block）
+        if routed_skill_block:
+            skill_prompts = routed_skill_block
+        elif settings.SKILL_ROUTING_ENABLED:
+            skill_prompts = ""
+        else:
+            skill_prompts = skill_manager.get_active_prompts()
+
         if skill_prompts:
             full_prompt = f"{base_prompt}\n\n{skill_prompts}"
         else:

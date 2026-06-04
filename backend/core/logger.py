@@ -13,6 +13,9 @@ from logging.handlers import RotatingFileHandler
 # 注意：由于 logger 在 config 之前加载可能会有路径问题，
 # 这里采用硬编码默认值或延迟加载策略。
 # 但通常 backend.core.config 会先于业务代码加载。
+# 通常情况下，框架启动的第一句代码就会把 config 准备好。
+# 所以上面那个 except 分支在实际生产运行中大概率是不会触发的。
+# 写这个只是为了兜底，买个保险以防万一。
 try:
     from backend.core.config import settings
     LOG_LEVEL = getattr(settings, "LOG_LEVEL", "INFO")

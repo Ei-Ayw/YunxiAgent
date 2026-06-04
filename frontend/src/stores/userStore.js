@@ -32,6 +32,9 @@ export const useUserStore = defineStore('user', {
       if (this.userList.length > 0) {
         this.currentUser = this.userList[0]
       }
+      if (!this.currentUser) {
+        await this.addNewUser('默认用户')
+      }
     },
 
     async loadUserList() {

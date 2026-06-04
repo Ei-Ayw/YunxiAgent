@@ -41,7 +41,7 @@ const handleDelete = (id) => chatStore.removeSession(id)
       >
         <div class="session-dot" :class="{ active: chatStore.currentSessionId === item.id }"></div>
         <div class="session-text">
-          <span class="session-name">{{ item.name || '新会话' }}</span>
+          <span class="session-name">{{ item.title || '新会话' }}</span>
           <span class="session-time">{{ item.updated_at?.split(' ')[1] }}</span>
         </div>
         <button class="delete-btn" @click.stop="handleDelete(item.id)">

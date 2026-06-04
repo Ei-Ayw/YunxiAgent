@@ -1,15 +1,17 @@
 <script setup>
 import { computed } from 'vue'
+import { useChatStore } from '../../stores/chatStore'
 import prism from 'highlight.js'
 import 'highlight.js/styles/github.css'
 import MarkdownIt from 'markdown-it'
-import { Loading, Monitor } from '@element-plus/icons-vue'
 
 const props = defineProps({
   message: { type: Object, required: true },
   isTyping: { type: Boolean, default: false },
   status: { type: String, default: '' },
 })
+
+const chatStore = useChatStore()
 
 const md = new MarkdownIt({
   html: true,
@@ -26,7 +28,32 @@ const md = new MarkdownIt({
 })
 
 const isUser = computed(() => props.message.role === 'user')
-const isTool = computed(() => props.message.role === 'tool')
+const isTrace = computed(() => props.message.role === 'trace')
+const isTraceRound = computed(() => props.message.role === 'trace_round')
+const isGhostAssistant = computed(() => {
+  const isAssistant = !isUser.value && !isTrace.value && !isTraceRound.value
+  const hasContent = Boolean((props.message.content || '').trim())
+  return isAssistant && !hasContent && !props.status
+})
+const stageLabel = (stage) => {
+  if (stage === 'reasoning_start') return '开始'
+  if (stage === 'tool_call') return '工具调用'
+  if (stage === 'tool_result') return '工具结果'
+  if (stage === 'time_cost') return '耗时'
+  if (stage === 'reasoning_end') return '结束'
+  return '步骤'
+}
+
+const traceCollapsed = computed(() => props.message.collapsed !== false)
+
+const toggleTrace = () => {
+  if (!isTraceRound.value) return
+  const round = Number(props.message.round || 0)
+  if (!round) return
+  const nextExpanded = traceCollapsed.value
+  chatStore.setTraceExpanded(chatStore.currentSessionId, round, nextExpanded)
+}
+
 const renderedContent = computed(() => {
   if (!props.message.content) return ''
   return md.render(props.message.content)
@@ -34,27 +61,13 @@ const renderedContent = computed(() => {
 </script>
 
 <template>
-  <div class="msg-row" :class="{ 'row-user': isUser, 'row-tool': isTool }">
-
-    <!-- Avatar -->
-    <div v-if="!isTool" class="avatar" :class="isUser ? 'avatar-user' : 'avatar-bot'">
-      <svg v-if="isUser" width="14" height="14" viewBox="0 0 14 14" fill="none">
-        <circle cx="7" cy="5" r="2.5" stroke="currentColor" stroke-width="1.5"/>
-        <path d="M2 12c0-2.76 2.24-5 5-5s5 2.24 5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-      </svg>
-      <svg v-else width="14" height="14" viewBox="0 0 14 14" fill="none">
-        <rect x="2" y="3" width="10" height="7" rx="2" stroke="currentColor" stroke-width="1.5"/>
-        <path d="M5 10v1.5M9 10v1.5M4.5 10.5h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-        <circle cx="5" cy="6.5" r="1" fill="currentColor"/>
-        <circle cx="9" cy="6.5" r="1" fill="currentColor"/>
-      </svg>
-    </div>
+  <div v-if="!isGhostAssistant" class="msg-row" :class="{ 'row-user': isUser }">
 
     <!-- Bubble content -->
     <div class="bubble-col">
 
       <!-- Normal message -->
-      <div v-if="!isTool" class="bubble" :class="isUser ? 'bubble-user' : 'bubble-bot'">
+      <div v-if="!isTrace && !isTraceRound" class="bubble" :class="isUser ? 'bubble-user' : 'bubble-bot'">
         <!-- Status only (no content yet) -->
         <div v-if="status && !message.content" class="status-row">
           <svg class="spin-icon" width="14" height="14" viewBox="0 0 14 14">
@@ -80,18 +93,24 @@ const renderedContent = computed(() => {
         <span v-if="isTyping && !status" class="cursor"></span>
       </div>
 
-      <!-- Tool result card -->
-      <div v-else class="tool-card">
-        <div class="tool-header">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-            <rect x="1" y="1" width="10" height="10" rx="2" stroke="currentColor" stroke-width="1.4"/>
-            <path d="M4 6h4M4 4h2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
-          </svg>
-          工具结果 · {{ message.tool_call_id?.slice(0, 8) }}
+      <!-- Trace round card (新结构) -->
+      <div v-if="isTraceRound" class="trace-card trace-round">
+        <button class="trace-header" @click="toggleTrace">
+          <span>{{ message.title || `第 ${message.round} 轮推理` }}</span>
+          <span class="trace-status" :class="message.status">{{ message.status === 'success' ? '✅ 成功' : message.status === 'error' ? '❌ 失败' : '⏳ 执行中' }}</span>
+        </button>
+        <div class="trace-summary">{{ message.summary || '步骤已记录' }}</div>
+        <div v-show="!traceCollapsed" class="trace-body">
+          <div v-for="(s, idx) in message.events || []" :key="idx" class="trace-stage-row">
+            <span class="trace-stage-name">{{ stageLabel(s.stage) }}</span>
+            <span class="trace-stage-text">{{ s.summary || s.content }}</span>
+          </div>
         </div>
-        <div class="tool-body">
-          <pre><code>{{ message.content }}</code></pre>
-        </div>
+      </div>
+
+      <!-- Trace step card (兼容旧结构) -->
+      <div v-else-if="isTrace" class="trace-card" :class="`trace-${message.trace_type || 'generic'}`">
+        <div class="trace-summary">{{ message.summary || '步骤已记录' }}</div>
       </div>
     </div>
   </div>
@@ -107,33 +126,6 @@ const renderedContent = computed(() => {
 
 .row-user {
   flex-direction: row-reverse;
-}
-
-.row-tool {
-  padding-left: 46px;
-}
-
-/* Avatar */
-.avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-
-.avatar-user {
-  background: var(--bg-primary);
-  border: 1px solid var(--border-strong);
-  color: var(--text-secondary);
-}
-
-.avatar-bot {
-  background: var(--text-primary);
-  color: #ffffff;
 }
 
 /* Bubble column */
@@ -222,44 +214,77 @@ const renderedContent = computed(() => {
   50% { opacity: 0; }
 }
 
-/* Tool card */
-.tool-card {
-  border: 1px solid var(--border);
+.trace-card {
+  border: 1px dashed var(--border-strong);
   border-radius: var(--radius-sm);
-  border-left: 3px solid var(--accent);
+  background: #f8fafc;
   overflow: hidden;
-  background: var(--bg-secondary);
-  margin-top: -8px;
 }
 
-.tool-header {
+.trace-header {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
   display: flex;
+  justify-content: space-between;
   align-items: center;
-  gap: 6px;
   padding: 7px 12px;
   font-size: 11.5px;
-  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.trace-header.readonly {
+  cursor: default;
+}
+
+.trace-summary {
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  border-top: 1px dashed var(--border);
+}
+
+.trace-status {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.trace-status.success { color: #1a7f3c; }
+.trace-status.error { color: #d92d20; }
+.trace-status.running { color: #1769aa; }
+
+.trace-stage-row {
+  display: flex;
+  gap: 8px;
+  padding: 4px 0;
+  align-items: flex-start;
+}
+
+.trace-stage-name {
+  min-width: 92px;
+  font-size: 11px;
   color: var(--text-tertiary);
-  background: var(--bg-primary);
-  letter-spacing: 0;
 }
 
-.tool-body {
-  padding: 12px;
-}
-
-.tool-body pre {
-  margin: 0;
-  font-family: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px;
-  white-space: pre-wrap;
-  word-break: break-all;
+.trace-stage-text {
+  font-size: 12px;
   color: var(--text-primary);
+}
+
+.trace-body {
+  border-top: 1px dashed var(--border);
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
   line-height: 1.6;
 }
 
-.tool-body code {
-  font-family: inherit;
-  font-size: inherit;
+.trace-skill_route .trace-header,
+.trace-skill_load .trace-header {
+  color: var(--accent);
 }
 </style>

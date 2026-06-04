@@ -9,7 +9,7 @@ ddgs
 aiosqlite
 tiktoken
 numpy
-elasticsearch>=8.0.0
+elasticsearch>=8.17,<9.0
 prometheus-fastapi-instrumentator
 pytest
 pytest-asyncio
