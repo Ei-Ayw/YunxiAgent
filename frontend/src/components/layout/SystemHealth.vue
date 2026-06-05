@@ -1,5 +1,5 @@
 <template>
-  <div class="system-health">
+  <div class="system-health glass-surface">
     <div class="health-header">
       <span class="title">系统状态监控</span>
       <el-tag :type="isConnected ? 'success' : 'danger'" size="small" effect="dark">
@@ -79,11 +79,10 @@ onUnmounted(() => {
 
 <style scoped>
 .system-health {
-  padding: 16px;
-  background: rgba(255, 255, 255, 0.6);
-  backdrop-filter: blur(10px);
-  border-radius: 12px;
-  border: 1px solid rgba(0, 0, 0, 0.05);
+  /* 与主 App 视觉一致：使用统一 glass-surface 工具类 */
+  padding: var(--radius-md);
+  border-radius: var(--radius-md);
+  font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
 .health-header {
@@ -96,7 +95,7 @@ onUnmounted(() => {
 .title {
   font-weight: 600;
   font-size: 14px;
-  color: #1d1d1f;
+  color: var(--text-primary);
 }
 
 .metrics-grid {
@@ -113,7 +112,7 @@ onUnmounted(() => {
 
 .label {
   font-size: 11px;
-  color: #86868b;
+  color: var(--text-secondary);
   margin-bottom: 4px;
 }
 
@@ -121,7 +120,7 @@ onUnmounted(() => {
   font-family: 'Syne', sans-serif;
   font-size: 18px;
   font-weight: 700;
-  color: #1d1d1f;
+  color: var(--text-primary);
 }
 
 .value small {
@@ -130,15 +129,15 @@ onUnmounted(() => {
 }
 
 .text-primary {
-  color: #0071e3;
+  color: var(--accent);
 }
 
 .section-title {
   font-size: 12px;
   font-weight: 600;
-  color: #1d1d1f;
+  color: var(--text-primary);
   margin-bottom: 10px;
-  border-top: 1px solid rgba(0, 0, 0, 0.05);
+  border-top: 1px solid var(--border);
   padding-top: 10px;
 }
 
@@ -157,6 +156,6 @@ onUnmounted(() => {
 
 .srv-tools {
   font-size: 10px;
-  color: #86868b;
+  color: var(--text-secondary);
 }
 </style>

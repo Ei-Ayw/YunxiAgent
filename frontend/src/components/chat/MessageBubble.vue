@@ -303,9 +303,9 @@ const handleRate = (rating) => {
   color: var(--text-secondary);
 }
 
-.trace-status.success { color: #1a7f3c; }
-.trace-status.error { color: #d92d20; }
-.trace-status.running { color: #1769aa; }
+.trace-status.success { color: var(--status-success-fg); }
+.trace-status.error { color: var(--status-error-fg); }
+.trace-status.running { color: var(--status-info-fg); }
 
 .trace-stage-row {
   display: flex;
