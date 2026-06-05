@@ -227,13 +227,15 @@ export const fetchAgentStreamWithRetry = async (sessionId, prompt, onEvent, sign
  * @param {object} [ctx]     - 上下文 { eventType }  来自当前 SSE event 的 event: 字段
  */
 const parseSseLine = (line, onEvent, ctx = {}) => {
+  // P2-FFF2: 兼容 \r\n 换行,strip 行尾 \r
+  const cleanLine = line.endsWith('\r') ? line.slice(0, -1) : line
   // P0-G: 支持 SSE event: 字段, 优先用它决定 type, 缺失时 fallback 到 JSON payload 字段
-  if (line.startsWith('event: ')) {
-    ctx.eventType = line.slice(7).trim()
+  if (cleanLine.startsWith('event: ')) {
+    ctx.eventType = cleanLine.slice(7).trim()
     return false
   }
-  if (!line.startsWith('data: ')) return false
-  const dataStr = line.slice(6).trim()
+  if (!cleanLine.startsWith('data: ')) return false
+  const dataStr = cleanLine.slice(6).trim()
   if (!dataStr) return false
   if (dataStr === '[DONE]') return 'DONE'
 

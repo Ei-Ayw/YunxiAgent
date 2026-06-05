@@ -189,16 +189,20 @@ class AgentOrchestrator:
             mem_span.end()
 
         # 首条消息后自动生成会话标题
+        # P2-BBB8: 标题生成不再阻塞首 token。
+        # 之前是 await 一次 LLM.complete(60s 超时),用户首回合最坏要等 60s 才能看到第一个字。
+        # 改成 asyncio.create_task 后台跑,失败仅打 warning,不影响流式主循环。
         try:
-            title_span = langfuse_span(lf_trace, "agent.session.ensure_title", as_type="chain")
-            try:
-                msg_count = await self.memory.get_message_count(session_id)
-                if msg_count <= 1:
-                    await self.memory.try_generate_session_title(session_id, prompt)
-            finally:
-                title_span.end()
+            msg_count = await self.memory.get_message_count(session_id)
+            if msg_count <= 1:
+                async def _gen_title_bg():
+                    try:
+                        await self.memory.try_generate_session_title(session_id, prompt)
+                    except Exception as e:
+                        logger.warning(f"后台标题生成失败 [{session_id[:8]}]: {e}")
+                asyncio.create_task(_gen_title_bg())
         except Exception as e:
-            logger.warning(f"会话标题生成失败 [{session_id[:8]}]: {e}")
+            logger.warning(f"调度后台标题生成失败 [{session_id[:8]}]: {e}")
 
         # 2. 技能路由：每个用户回合都执行一次，并在本次 ReAct 轮次内复用
         routed_skill_block = ""

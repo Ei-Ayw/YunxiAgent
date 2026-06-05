@@ -25,14 +25,29 @@ class ToolRegistry:
         if cls._instance is None:
             cls._instance = super(ToolRegistry, cls).__new__(cls)
             cls._instance._tools = {}
+            cls._instance._schemas_cache = None
+            cls._instance._schemas_cache_ts = 0.0
         return cls._instance
+
+    _SCHEMAS_TTL = 2.0  # P2-BBB1: schema 缓存 TTL(秒)
 
     def register(self, tool: BaseTool):
         """注册一个工具实例"""
         if tool.name in self._tools:
             logger.warning(f"工具名称冲突，已覆盖: {tool.name}")
         self._tools[tool.name] = tool
+        # P2-BBB1: 失效 schema 缓存(register/unregister 后下次 get_schemas 重建)
+        self._schemas_cache = None
         logger.info(f"已加载技能: {tool.name} [{tool.description[:20]}...]")
+
+    def unregister(self, name: str) -> bool:
+        """P2-BBB1 配合: 反注册一个工具。reload 流程先 stop_all 再重新 init。"""
+        removed = self._tools.pop(name, None)
+        if removed is not None:
+            self._schemas_cache = None
+            logger.info(f"已卸载工具: {name}")
+            return True
+        return False
 
     def get_tool(self, name: str) -> BaseTool:
         """根据名称获取工具实例"""
@@ -43,8 +58,16 @@ class ToolRegistry:
         return list(self._tools.values())
 
     def get_schemas(self) -> List[Dict[str, Any]]:
-        """获取所有工具的 JSON Schema 定义，供 LLM 使用"""
-        return [tool.to_dict() for tool in self._tools.values()]
+        """
+        P2-BBB1: 加 2s TTL 缓存,长会话/多并发下避免每个 ReAct turn 重建。
+        工具集稳定 99% 时间,缓存命中率 ≈ 100%。
+        """
+        import time
+        now = time.time()
+        if self._schemas_cache is None or (now - self._schemas_cache_ts) > self._SCHEMAS_TTL:
+            self._schemas_cache = [tool.to_dict() for tool in self._tools.values()]
+            self._schemas_cache_ts = now
+        return self._schemas_cache
 
 
 # 全局单例

@@ -49,10 +49,19 @@ watch(() => currentUser.value, async (newUser, oldUser) => {
   }
 })
 
-watch(currentMessages, async () => {
-  await nextTick()
-  scrollToBottom()
-}, { deep: true })
+// P2-FFF4: 去掉 deep:true,改监听 length 即可。
+// 旧实现 deep:true 在长消息 + 流式时,每个 token 都触发 deep walk,长对话会卡顿。
+watch(
+  () => chatStore.currentMessages.length,
+  () => { nextTick(scrollToBottom) }
+)
+watch(
+  () => {
+    const arr = chatStore.currentMessages
+    return arr.length ? arr[arr.length - 1]?.content?.length || 0 : 0
+  },
+  () => { nextTick(scrollToBottom) }
+)
 
 onMounted(async () => {
   await chatStore.initSession()
@@ -107,6 +116,7 @@ onMounted(async () => {
           v-model="inputText"
           type="textarea"
           :rows="3"
+          :input-style="{ autocomplete: 'off', spellcheck: 'false' }"
           placeholder="请输入消息,Enter 发送 / Shift+Enter 换行"
           @keydown.enter.exact.prevent="onSend"
         />
