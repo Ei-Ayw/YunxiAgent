@@ -403,4 +403,19 @@ const quickStarts = [
   text-align: center;
   font-weight: 300;
 }
+
+/* P1-5: 移动端断点(<768px) */
+@media (max-width: 768px) {
+  .layout-aside { display: none; }
+  .header-inner { padding: 0 16px; }
+  .model-label { font-size: 12px; }
+  .chat-content { padding: 24px 16px; }
+  .main-footer { padding: 0 16px 20px; }
+  .empty-state { height: auto; padding: 40px 0; }
+  .empty-title { font-size: 1.6rem; letter-spacing: -0.03em; }
+  .empty-sub { font-size: 13px; margin-bottom: 24px; }
+  .quick-starts { gap: 8px; }
+  .quick-chip { padding: 7px 14px; font-size: 12.5px; }
+  .footer-disclaimer { font-size: 10.5px; }
+}
 </style>

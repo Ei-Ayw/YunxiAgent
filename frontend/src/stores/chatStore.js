@@ -5,12 +5,13 @@
  * 支持会话列表加载、历史消息恢复。
  */
 import { defineStore } from 'pinia'
-import { 
-  createSession, 
-  fetchAgentStream, 
-  listSessions, 
+import {
+  createSession,
+  fetchAgentStream,
+  listSessions,
   getSessionMessages,
-  deleteSession
+  deleteSession,
+  submitFeedback,
 } from '../api/agent.js'
 import { useUserStore } from './userStore.js'
 
@@ -236,6 +237,12 @@ export const useChatStore = defineStore('chat', {
     /** 性能指标: { llm_latency_ms, first_token_ms, tools_latency_ms, turn } */
     lastMetrics: null,
     traceExpandedBySession: loadTraceExpandedState(),
+    /** 当前会话最近一轮的 langfuse trace_id(由 SSE 回传) */
+    currentTraceId: '',
+    /** 当前会话最近一轮的反馈: 'up' | 'down' | null */
+    currentRating: null,
+    /** 已加载过会话列表的用户 id(防重复初始化) */
+    loadedForUser: '',
   }),
 
   getters: {
@@ -258,9 +265,12 @@ export const useChatStore = defineStore('chat', {
     async loadSessionList(userId) {
       const uStore = useUserStore()
       const targetId = userId || uStore.currentUser?.id || 'guest_user'
+      // P1-3: 防重入 - 同一用户且不是被强制刷新时跳过
+      if (this.loadedForUser === targetId && this.sessionList.length >= 0) return
       try {
         const list = await listSessions(targetId)
         this.sessionList = list
+        this.loadedForUser = targetId
         // 如果有会话且未选中，默认选中第一个
         if (list.length > 0 && !this.currentSessionId) {
           await this.switchSession(list[0].id)
@@ -274,10 +284,21 @@ export const useChatStore = defineStore('chat', {
     },
 
     /**
+     * 强制刷新会话列表(用于切用户/手动刷新)
+     */
+    async refreshSessionList(userId) {
+      this.loadedForUser = ''
+      await this.loadSessionList(userId)
+    },
+
+    /**
      * 切换/进入指定会话
      */
     async switchSession(sessionId) {
       this.currentSessionId = sessionId
+      // P1-1: 切会话时重置上一轮的 trace / 反馈状态,避免跨会话串号
+      this.currentTraceId = ''
+      this.currentRating = null
       try {
         const messages = await getSessionMessages(sessionId)
         this.sessions[sessionId] = rebuildHistoryMessages(messages)
@@ -308,6 +329,8 @@ export const useChatStore = defineStore('chat', {
       this.sessions[sessionId].push(withUiKey({ role: 'user', content: prompt }))
       this.isLoading = true
       this.executionStatus = ''
+      this.currentTraceId = ''
+      this.currentRating = null
 
       let assistantIndex = -1
       const ensureAssistantPlaceholder = () => {
@@ -343,6 +366,13 @@ export const useChatStore = defineStore('chat', {
           else if (type === 'metrics') {
             this.lastMetrics = data
           }
+          else if (type === 'langfuse') {
+            // 把本轮 trace_id 写回 assistant message,反馈时使用
+            this.currentTraceId = data.trace_id || ''
+            if (assistantIndex !== -1) {
+              this.sessions[sessionId][assistantIndex].trace_id = data.trace_id
+            }
+          }
           else if (type === 'error') {
             this.errorMessage = data
           }
@@ -365,12 +395,40 @@ export const useChatStore = defineStore('chat', {
       }
     },
 
+    async rateLastReply(rating, opts = {}) {
+      // rating: 'up' | 'down'
+      const sessionId = this.currentSessionId
+      if (!sessionId) return
+      const traceId = opts.traceId || this.currentTraceId
+      if (!traceId) {
+        this.errorMessage = '本次对话没有 langfuse trace_id,无法上报反馈(可能 langfuse 未启用)'
+        return
+      }
+      try {
+        const res = await submitFeedback(sessionId, {
+          rating,
+          trace_id: traceId,
+          message_id: opts.messageId || null,
+          comment: opts.comment || null,
+        })
+        this.currentRating = rating
+        if (res && res.score_uploaded === false) {
+          this.errorMessage = '反馈已记录,但 Langfuse 端未上报(可能未启用)'
+        }
+      } catch (error) {
+        this.errorMessage = `反馈失败: ${error.message}`
+      }
+    },
+
     async newSession() {
       const uStore = useUserStore()
       try {
         const sessionId = await createSession(uStore.currentUser?.id)
         this.currentSessionId = sessionId
         this.sessions[sessionId] = []
+        // P1-1: 新建会话也重置上一轮的反馈态
+        this.currentTraceId = ''
+        this.currentRating = null
         await this.loadSessionList(uStore.currentUser?.id)
       } catch (error) {
         this.errorMessage = '创建新会话失败'

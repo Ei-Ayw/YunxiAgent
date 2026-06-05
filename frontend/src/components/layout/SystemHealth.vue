@@ -40,7 +40,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useChatStore } from '../../stores/chatStore'
 import { fetchMcpStatus } from '../../api/agent'
 
@@ -49,19 +49,31 @@ const lastMetrics = computed(() => chatStore.lastMetrics)
 const isConnected = ref(true)
 const mcpServers = ref([])
 
+let pollTimer = null
+
 const fetchMCPStatus = async () => {
   try {
     const data = await fetchMcpStatus()
     mcpServers.value = data.servers || []
+    isConnected.value = true
   } catch (error) {
     console.error('获取MCP状态失败', error)
+    isConnected.value = false
   }
 }
 
 onMounted(() => {
   fetchMCPStatus()
-  // 每 30 秒刷新一次 MCP 状态
-  setInterval(fetchMCPStatus, 30000)
+  // P1-4: 每 30 秒刷新一次 MCP 状态,保存 timer 句柄
+  pollTimer = setInterval(fetchMCPStatus, 30000)
+})
+
+onUnmounted(() => {
+  // P1-4: 组件卸载时清理定时器,避免内存泄漏
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
 })
 </script>
 

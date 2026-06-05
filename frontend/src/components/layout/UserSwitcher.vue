@@ -12,12 +12,20 @@ import { User, Plus, Check } from '@element-plus/icons-vue'
 const userStore = useUserStore()
 const showCreateDialog = ref(false)
 const newUserName = ref('')
+const dropdownRef = ref(null)
 
 const handleAddUser = async () => {
   if (!newUserName.value.trim()) return
   await userStore.addNewUser(newUserName.value)
   showCreateDialog.value = false
   newUserName.value = ''
+}
+
+// P1-2: 关闭 dropdown 后再弹 dialog,避免点击穿透
+const handleCreateClick = () => {
+  dropdownRef.value?.hide()
+  // 等 dropdown 收起后再开 dialog
+  setTimeout(() => { showCreateDialog.value = true }, 80)
 }
 
 const handleSwitch = (user) => {
@@ -27,7 +35,7 @@ const handleSwitch = (user) => {
 
 <template>
   <div class="user-switcher">
-    <el-dropdown trigger="click" placement="top-start" @command="handleSwitch">
+    <el-dropdown ref="dropdownRef" trigger="click" placement="top-start" @command="handleSwitch">
       <div class="current-user-trigger">
         <el-avatar 
           :size="28" 
@@ -60,7 +68,7 @@ const handleSwitch = (user) => {
             <el-icon v-if="user.id === userStore.currentUser?.id" class="check-icon"><Check /></el-icon>
           </el-dropdown-item>
 
-          <el-dropdown-item divided @click="showCreateDialog = true">
+          <el-dropdown-item divided @click="handleCreateClick">
             <el-icon><Plus /></el-icon>
             <span>创建新身份</span>
           </el-dropdown-item>

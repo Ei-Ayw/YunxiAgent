@@ -8,6 +8,13 @@
 const API_BASE_URL = 'http://localhost:8000/api/v1'
 const API_ORIGIN = API_BASE_URL.replace('/api/v1', '')
 
+// Langfuse SaaS 域名（jp region）。把 trace_id 拼成可访问的 URL。
+const LANGFUSE_PUBLIC_HOST = 'https://jp.cloud.langfuse.com'
+export const buildLangfuseTraceUrl = (traceId) => {
+  if (!traceId) return ''
+  return `${LANGFUSE_PUBLIC_HOST}/trace/${traceId}`
+}
+
 /* --- 用户管理 --- */
 
 const normalizeAvatarPath = (user) => {
@@ -113,6 +120,21 @@ export const deleteSession = async (sessionId) => {
   return await response.json()
 }
 
+/* --- 用户反馈(👍/👎) --- */
+
+export const submitFeedback = async (sessionId, payload) => {
+  const response = await fetch(`${API_BASE_URL}/chat/session/${sessionId}/feedback`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) {
+    const text = await response.text()
+    throw new Error(`反馈提交失败: ${response.status} ${text || ''}`)
+  }
+  return await response.json()
+}
+
 /* --- 流式对话 --- */
 
 export const fetchAgentStream = async (sessionId, prompt, onEvent) => {
@@ -176,6 +198,10 @@ export const fetchAgentStream = async (sessionId, prompt, onEvent) => {
             else if (dataObj.metrics) {
               onEvent('metrics', dataObj.metrics)
             }
+            else if (dataObj.langfuse && dataObj.langfuse.trace_id) {
+              emittedUsefulEvent = true
+              onEvent('langfuse', dataObj.langfuse)
+            }
             else if (dataObj.error) {
               emittedUsefulEvent = true
               onEvent('error', dataObj.error)
@@ -214,6 +240,10 @@ export const fetchAgentStream = async (sessionId, prompt, onEvent) => {
         }
         else if (dataObj.metrics) {
           onEvent('metrics', dataObj.metrics)
+        }
+        else if (dataObj.langfuse && dataObj.langfuse.trace_id) {
+          emittedUsefulEvent = true
+          onEvent('langfuse', dataObj.langfuse)
         }
         else if (dataObj.error) {
           emittedUsefulEvent = true

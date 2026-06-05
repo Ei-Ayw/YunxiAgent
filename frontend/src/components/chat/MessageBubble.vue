@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { useChatStore } from '../../stores/chatStore'
+import { buildLangfuseTraceUrl } from '../../api/agent'
 import prism from 'highlight.js'
 import 'highlight.js/styles/github.css'
 import MarkdownIt from 'markdown-it'
@@ -58,6 +59,20 @@ const renderedContent = computed(() => {
   if (!props.message.content) return ''
   return md.render(props.message.content)
 })
+
+// === 反馈 + Langfuse 链接 ===
+const traceId = computed(() => props.message.trace_id || chatStore.currentTraceId || '')
+const traceUrl = computed(() => buildLangfuseTraceUrl(traceId.value))
+const isCurrentTurn = computed(() => traceId.value && traceId.value === chatStore.currentTraceId)
+const currentRating = computed(() => isCurrentTurn.value ? chatStore.currentRating : null)
+
+const handleRate = (rating) => {
+  if (!traceId.value) {
+    chatStore.errorMessage = '本次对话没有 langfuse trace_id,无法反馈(可能 langfuse 未启用)'
+    return
+  }
+  chatStore.rateLastReply(rating, { traceId: traceId.value, messageId: props.message.id })
+}
 </script>
 
 <template>
@@ -111,6 +126,43 @@ const renderedContent = computed(() => {
       <!-- Trace step card (兼容旧结构) -->
       <div v-else-if="isTrace" class="trace-card" :class="`trace-${message.trace_type || 'generic'}`">
         <div class="trace-summary">{{ message.summary || '步骤已记录' }}</div>
+      </div>
+
+      <!-- 助手消息操作栏:👍/👎 + Langfuse 链接(仅 assistant 且非 ghost) -->
+      <div
+        v-if="!isUser && !isTrace && !isTraceRound && !isGhostAssistant && (message.content || traceId)"
+        class="msg-actions"
+      >
+        <a
+          v-if="traceUrl"
+          class="lf-link"
+          :href="traceUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="在 Langfuse 中查看本轮 trace"
+        >
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none">
+            <path d="M5 1H1v10h10V7M7 1h4v4M7 5l4-4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          Langfuse
+        </a>
+        <span class="lf-meta" v-if="traceId" :title="traceId">trace: {{ traceId.slice(0, 8) }}</span>
+        <div class="rating-group" v-if="traceId">
+          <button
+            class="rating-btn"
+            :class="{ active: currentRating === 'up' }"
+            :disabled="!isCurrentTurn"
+            @click="handleRate('up')"
+            title="回答有用"
+          >👍</button>
+          <button
+            class="rating-btn"
+            :class="{ active: currentRating === 'down' }"
+            :disabled="!isCurrentTurn"
+            @click="handleRate('down')"
+            title="回答有问题"
+          >👎</button>
+        </div>
       </div>
     </div>
   </div>
@@ -286,5 +338,72 @@ const renderedContent = computed(() => {
 .trace-skill_route .trace-header,
 .trace-skill_load .trace-header {
   color: var(--accent);
+}
+
+/* 消息操作栏(👍/👎 + Langfuse 链接) */
+.msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 2px 4px 0;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.lf-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  text-decoration: none;
+  border: 1px solid rgba(0, 113, 227, 0.18);
+  background: rgba(0, 113, 227, 0.04);
+  border-radius: 4px;
+  padding: 2px 6px;
+  transition: background 0.15s, border-color 0.15s;
+}
+.lf-link:hover {
+  background: rgba(0, 113, 227, 0.1);
+  border-color: rgba(0, 113, 227, 0.4);
+  color: var(--accent-hover);
+}
+
+.lf-meta {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  opacity: 0.7;
+}
+
+.rating-group {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.rating-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s;
+  opacity: 0.55;
+}
+.rating-btn:hover:not(:disabled) {
+  opacity: 1;
+  border-color: var(--accent);
+  background: rgba(0, 113, 227, 0.06);
+}
+.rating-btn.active {
+  opacity: 1;
+  border-color: var(--accent);
+  background: rgba(0, 113, 227, 0.12);
+}
+.rating-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.3;
 }
 </style>
