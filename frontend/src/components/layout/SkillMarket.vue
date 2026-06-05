@@ -161,9 +161,16 @@ onMounted(loadData)
 
 .skill-card {
   border-radius: var(--radius-md);
-  height: 140px;
+  min-height: 140px;
+  height: auto;
   display: flex;
   flex-direction: column;
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+.skill-card:hover {
+  box-shadow: var(--shadow-sm);
+  transform: translateY(-1px);
 }
 
 .card-title {

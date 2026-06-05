@@ -1,6 +1,7 @@
 <script setup>
-import { ref, watch, nextTick, onMounted } from 'vue'
-import { Monitor, Loading } from '@element-plus/icons-vue'
+import { ref, watch, nextTick, onMounted, computed } from 'vue'
+import { Download, Sun } from 'lucide-vue-next'
+import { Sparkles } from 'lucide-vue-next'
 import { useChatStore } from '../stores/chatStore'
 import { useUserStore } from '../stores/userStore'
 import MessageBubble from '../components/chat/MessageBubble.vue'
@@ -46,6 +47,12 @@ const quickStarts = [
   { label: '项目文件概览', prompt: '列出当前目录文件' },
   { label: '搜索最新资讯', prompt: '搜索今日 AI 行业动态' },
 ]
+
+/* 当前会话标题（用于顶部 Header 中央） */
+const currentSessionTitle = computed(() => {
+  const current = chatStore.sessionList.find(s => s.id === chatStore.currentSessionId)
+  return current?.title || '新会话'
+})
 </script>
 
 <template>
@@ -59,10 +66,31 @@ const quickStarts = [
       <!-- Header -->
       <el-header class="main-header glass-surface">
         <div class="header-inner">
-          <span class="model-label">ZhiPu GLM-4.7-Flash</span>
-          <div class="status-pill">
-            <span class="status-dot-live"></span>
-            <span>在线</span>
+          <span class="model-label">智谱 GLM-4-Flash</span>
+          <div class="header-title" :title="currentSessionTitle">
+            {{ currentSessionTitle }}
+          </div>
+          <div class="header-actions">
+            <button
+              class="header-icon-btn"
+              type="button"
+              aria-label="导出对话"
+              title="导出（占位）"
+            >
+              <Download :size="16" />
+            </button>
+            <button
+              class="header-icon-btn"
+              type="button"
+              aria-label="主题切换"
+              title="主题切换（占位）"
+            >
+              <Sun :size="16" />
+            </button>
+            <div class="status-pill">
+              <span class="status-dot-live"></span>
+              <span>在线</span>
+            </div>
           </div>
         </div>
       </el-header>
@@ -75,7 +103,7 @@ const quickStarts = [
             <!-- Empty state -->
             <transition name="fade">
               <div v-if="chatStore.currentMessages.length === 0" class="empty-state">
-                <div class="empty-icon">✦</div>
+                <div class="empty-icon"><Sparkles :size="32" /></div>
                 <h1 class="empty-title accent-gradient-text">有什么可以帮您？</h1>
                 <p class="empty-sub">专业、精准、具备执行能力的 AI Agent</p>
                 <div class="quick-starts">
@@ -187,6 +215,49 @@ const quickStarts = [
   font-weight: 500;
   color: var(--text-secondary);
   letter-spacing: 0;
+  flex-shrink: 0;
+}
+
+.header-title {
+  flex: 1;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 24px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.header-icon-btn {
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.18s ease;
+  padding: 0;
+  outline: none;
+}
+
+.header-icon-btn:hover {
+  background: var(--bg-secondary);
+  border-color: var(--border);
+  color: var(--text-primary);
 }
 
 .status-pill {
@@ -199,7 +270,7 @@ const quickStarts = [
   border-radius: var(--radius-full);
   font-size: 12px;
   font-weight: 500;
-  color: #1a7f3c;
+  color: var(--status-success-fg);
   letter-spacing: 0;
 }
 
@@ -240,7 +311,9 @@ const quickStarts = [
 }
 
 .empty-icon {
-  font-size: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   margin-bottom: 20px;
   color: var(--accent);
   animation: float 3s ease-in-out infinite;

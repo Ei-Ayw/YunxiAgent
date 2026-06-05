@@ -207,7 +207,7 @@ const handleDelete = (id) => chatStore.removeSession(id)
 
 .session-item:hover .delete-btn { opacity: 1; }
 .delete-btn:hover {
-  background: rgba(255, 59, 48, 0.1);
+  background: var(--danger-bg);
   color: var(--brand-danger);
 }
 
