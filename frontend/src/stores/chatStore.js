@@ -382,6 +382,14 @@ export const useChatStore = defineStore('chat', {
       const sessionId = this.currentSessionId
       const uStore = useUserStore()
 
+      // P0-F5: AbortController 必须在任何 state mutation 之前创建,
+      // 否则快速双击 send 会导致第一则消息的 stream 还没装上 controller 就被 abort。
+      if (this.currentAbortController) {
+        try { this.currentAbortController.abort() } catch (_) {}
+      }
+      const controller = new AbortController()
+      this.currentAbortController = controller
+
       // P0-9: 用 crypto.randomUUID() 生成的 client_id 作为占位 id,避免并发冲突
       const tempId = generateClientId()
       this.sessions[sessionId].push(withUiKey({
@@ -411,13 +419,7 @@ export const useChatStore = defineStore('chat', {
         }
       }
 
-      // P0-E: 创建 AbortController 并保存到 store,供 stop() 触发 abort
-      if (this.currentAbortController) {
-        try { this.currentAbortController.abort() } catch (_) {}
-      }
-      const controller = new AbortController()
-      this.currentAbortController = controller
-
+      // P0-F5: AbortController 已在函数顶部创建,直接复用
       try {
         await fetchAgentStream(sessionId, prompt, (type, data) => {
           if (type === 'text') {

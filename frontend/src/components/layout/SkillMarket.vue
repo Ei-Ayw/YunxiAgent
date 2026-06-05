@@ -22,7 +22,9 @@ const loadData = async () => {
       fetchMcpStatus()
     ])
     skills.value = skillList
-    mcpServers.value = mcpList
+    // P0-F4: 兼容 fetchMcpStatus() 返回 { servers: [...] } 的对象,
+    // 旧版直接把对象赋给数组导致 el-table 渲染空
+    mcpServers.value = Array.isArray(mcpList) ? mcpList : (mcpList?.servers || [])
   } catch (err) {
     ElMessage.error('加载技能数据失败')
   } finally {
