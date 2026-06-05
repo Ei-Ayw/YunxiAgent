@@ -81,21 +81,28 @@ _CARD_CANDIDATE = re.compile(r"\b(?:\d[ -]?){12,18}\d\b")
 
 # 内网 IPv4: 10.x / 172.16-31.x / 192.168.x / 127.x
 _IPV4_PRIVATE = re.compile(
-    r"\b(?:"
-    r"10\." + _IPV4_OCTET + r"\." + _IPV4_OCTET + r"\." + _IPV4_OCTET
-    r"|172\.(?:1[6-9]|2\d|3[0-1])\." + _IPV4_OCTET + r"\." + _IPV4_OCTET
-    r"|192\.168\." + _IPV4_OCTET + r"\." + _IPV4_OCTET
-    r"|127\." + _IPV4_OCTET + r"\." + _IPV4_OCTET + r"\." + _IPV4_OCTET
-    r")\b"
+    rf"\b(?:"
+    rf"10\.{_IPV4_OCTET}\.{_IPV4_OCTET}\.{_IPV4_OCTET}"
+    rf"|172\.(?:1[6-9]|2\d|3[0-1])\.{_IPV4_OCTET}\.{_IPV4_OCTET}"
+    rf"|192\.168\.{_IPV4_OCTET}\.{_IPV4_OCTET}"
+    rf"|127\.{_IPV4_OCTET}\.{_IPV4_OCTET}\.{_IPV4_OCTET}"
+    rf")\b"
 )
 
 
 def _luhn_valid(num: str) -> bool:
-    """Luhn 算法校验银行卡号(简化版,任务 spec 指定)。"""
+    """Luhn 算法校验银行卡号(标准实现:从右数第 1 位(校验位)×1,奇数位×2 后减 9)。"""
     digits = [int(c) for c in num if c.isdigit()]
     if not 13 <= len(digits) <= 19:
         return False
-    return sum(digit * (i % 2 + 1) for i, digit in enumerate(reversed(digits))) % 10 == 0
+    total = 0
+    for i, d in enumerate(reversed(digits)):
+        if i % 2 == 1:  # 偶数位(从右数第 2/4/6...位) × 2
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return total % 10 == 0
 
 
 def _mask_card_in_text(text: str) -> str:

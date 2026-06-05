@@ -44,27 +44,25 @@ from backend.api.dependencies import initialize_global_dependencies, global_hist
 async def lifespan(app: FastAPI):
     # --- 启动阶段 ---
     logger.info("正在执行异步初始化任务...")
-    # 0. 初始化数据库
-    await db.initialize_tables()
-    # 1. 初始化核心依赖 (工具发现、LLM、三层记忆系统)
-    await initialize_global_dependencies()
-    # 2. 初始化 MCP 连接 & 映射工具
-    await mcp_manager.initialize_all()
-    # 3. 初始化语义化技能系统
-    skill_manager.reload_skills()
-    # 4. 启动 Kafka 归档生产者 (B-7) —— 未启用时 no-op
-    await kafka_producer.start()
-    # 5. 初始化 Langfuse 客户端（env 缺失时 no-op）
+    # 0. 初始化 Langfuse 客户端（env 缺失时 no-op）
+    # 必须在 db.initialize_tables 之前,这样建表期间的 langfuse_span 也能正确接入 trace
     from backend.core.langfuse import init_langfuse
     init_langfuse()
+    # 1. 初始化数据库
+    await db.initialize_tables()
+    # 2. 初始化核心依赖 (工具发现、LLM、三层记忆系统)
+    await initialize_global_dependencies()
+    # 3. 初始化 MCP 连接 & 映射工具
+    await mcp_manager.initialize_all()
+    # 4. 初始化语义化技能系统
+    skill_manager.reload_skills()
+    # 5. 启动 Kafka 归档生产者 (B-7) —— 未启用时 no-op
+    await kafka_producer.start()
 
     yield
 
     # --- 停止阶段 ---
     logger.info("正在关闭服务连接...")
-    # flush Langfuse 缓冲的 trace
-    from backend.core.langfuse import flush_langfuse
-    flush_langfuse()
     await mcp_manager.stop_all()
     # 关闭 Kafka 归档生产者 (B-7)
     await kafka_producer.stop()
@@ -83,6 +81,12 @@ async def lifespan(app: FastAPI):
     # 关闭 ES 连接
     if global_history_retriever:
         await global_history_retriever.close()
+    # 最后 flush Langfuse 缓冲的 trace（必须在所有 span end 之后）
+    try:
+        from backend.core.langfuse import flush_langfuse
+        flush_langfuse()
+    except Exception as e:
+        logger.warning(f"flush_langfuse 失败(已吞): {e}")
 
 
 from backend.api.middleware import RequestIdMiddleware, GlobalExceptionMiddleware, CircuitBreakerMiddleware, RateLimitMiddleware, IdempotencyMiddleware
@@ -100,14 +104,15 @@ def create_app() -> FastAPI:
 
     # 1. 注册全局异常拦截
     application.add_middleware(GlobalExceptionMiddleware)
-    # 2. 注册幂等中间件 (B-9) —— 挂在异常内侧，仅缓存 2xx；异常由 GE 兜底
+    # 2. 注册幂等中间件 (B-9) —— 挂在异常外侧（add_middleware 顺序倒序执行,先 add 的在最外层）;
+    #    GlobalExceptionMiddleware 异常时也要返回幂等缓存(否则 5xx 被 GE 接管,无法重放)
     if settings.IDEMPOTENCY_ENABLED:
         application.add_middleware(
             IdempotencyMiddleware,
             ttl_sec=settings.IDEMPOTENCY_TTL_SEC,
             inflight_ttl=settings.IDEMPOTENCY_INFLIGHT_TTL,
         )
-    # 3. 注册限流中间件 (B-8) —— 挂在熔断之内，使 429 不计入熔断失败
+    # 3. 注册限流中间件 (B-8) —— 挂在熔断外侧，使限流先于熔断判断(限流是预期行为,不应计入熔断失败)
     if settings.RATE_LIMIT_ENABLED:
         application.add_middleware(
             RateLimitMiddleware,
@@ -164,9 +169,42 @@ def create_app() -> FastAPI:
     )
 
     @application.get("/", tags=["健康检查"])
-    def health_check():
-        """服务健康检查接口，用于验证后端是否正常运行"""
-        return {"status": "ok", "message": "YunxiAgent 后端服务运行中"}
+    async def health_check():
+        """
+        服务健康检查接口，用于验证后端是否正常运行。
+        增加 db / redis ping,失败时返回 503 + 详细信息。
+        """
+        checks: dict = {}
+        overall_ok = True
+
+        # DB ping
+        try:
+            await db.fetch_one("SELECT 1 AS ok")
+            checks["db"] = "ok"
+        except Exception as e:
+            checks["db"] = f"error: {e}"
+            overall_ok = False
+
+        # Redis ping
+        try:
+            redis_client = await session_cache.get_client()
+            await redis_client.ping()
+            checks["redis"] = "ok"
+        except Exception as e:
+            checks["redis"] = f"error: {e}"
+            overall_ok = False
+
+        payload = {
+            "status": "ok" if overall_ok else "degraded",
+            "message": "YunxiAgent 后端服务运行中" if overall_ok else "依赖不健康",
+            "checks": checks,
+        }
+        # 依赖不健康时返回 503,便于 K8s/负载均衡做 readiness 判断
+        from fastapi.responses import JSONResponse
+        return JSONResponse(
+            status_code=200 if overall_ok else 503,
+            content=payload,
+        )
 
     logger.info("FastAPI 应用初始化完成")
     return application

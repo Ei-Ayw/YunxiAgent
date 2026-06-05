@@ -63,12 +63,12 @@ def setup_logger(name: str = "yunxi_agent") -> logging.Logger:
 
             log_file = os.path.join(LOG_DIR, "app.log")
             # 每个文件 5MB，保留 5 个备份
+            # Python 3.10+ 才支持 utc=True，这里手动用 utcformatter 处理
             file_handler = RotatingFileHandler(
                 log_file,
                 maxBytes=5 * 1024 * 1024,
                 backupCount=5,
                 encoding="utf-8",
-                utc=True,
             )
             file_handler.setFormatter(file_formatter)
             _logger.addHandler(file_handler)

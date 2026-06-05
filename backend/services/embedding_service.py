@@ -6,8 +6,10 @@ Stage B 优化: 引入 Redis 全局缓存 (B-6)。
 """
 import asyncio
 import hashlib
+import json
 import time
-from typing import List, Optional
+from collections import OrderedDict
+from typing import List, Optional, Tuple
 
 from zhipuai import ZhipuAI
 from zhipuai.core._errors import APIReachLimitError
@@ -28,21 +30,38 @@ class EmbeddingService:
     向量化服务。
     """
 
+    # L1 本地缓存上限 (LRU)
+    L1_CACHE_MAXSIZE = 10000
+
     def __init__(self, api_key: str = None, model: str = None):
         self.api_key = api_key or settings.ZHIPU_API_KEY
         self.model = model or settings.EMBEDDING_MODEL
         self.client = ZhipuAI(api_key=self.api_key)
-        
-        # 本地 L1 缓存
-        self._l1_cache = {}
+
+        # 本地 L1 缓存 (OrderedDict 实现 LRU 淘汰)
+        self._l1_cache: "OrderedDict[str, List[float]]" = OrderedDict()
         # 防击穿：记录正在进行的任务 {text_hash: Task}
-        self._inflight = {}
+        self._inflight: dict[str, asyncio.Task] = {}
         self._semaphore = asyncio.Semaphore(10) # 批量模式下可以放宽一点
-        
-        logger.info(f"向量化服务已启用 L1+L2 混合缓存 + In-flight 请求合并")
+
+        logger.info(f"向量化服务已启用 L1+L2 混合缓存 (L1 LRU maxsize={self.L1_CACHE_MAXSIZE}) + In-flight 请求合并")
 
     def _text_hash(self, text: str) -> str:
         return hashlib.md5(text.encode("utf-8")).hexdigest()
+
+    # ------- L1 LRU 辅助方法 -------
+    def _l1_get(self, key: str) -> Optional[List[float]]:
+        if key in self._l1_cache:
+            self._l1_cache.move_to_end(key)  # 访问时移到末尾（最近使用）
+            return self._l1_cache[key]
+        return None
+
+    def _l1_set(self, key: str, value: List[float]) -> None:
+        self._l1_cache[key] = value
+        self._l1_cache.move_to_end(key)
+        if len(self._l1_cache) > self.L1_CACHE_MAXSIZE:
+            # 弹出最久未使用
+            self._l1_cache.popitem(last=False)
 
     async def embed_text_async(self, text: str, retries: int = 3) -> Optional[List[float]]:
         """[异步] 将单段文本转化为向量。支持并发合并与多级缓存。"""
@@ -51,8 +70,9 @@ class EmbeddingService:
         text_hash = self._text_hash(text)
 
         # 1. 查 L1 & 检查 In-flight (防止重复请求)
-        if text_hash in self._l1_cache:
-            return self._l1_cache[text_hash]
+        cached = self._l1_get(text_hash)
+        if cached is not None:
+            return cached
 
         if text_hash in self._inflight:
             logger.debug(f"命中 In-flight 任务合并: {text_hash}")
@@ -61,8 +81,10 @@ class EmbeddingService:
         task = asyncio.create_task(self._embed_text_impl(text, text_hash, retries))
         self._inflight[text_hash] = task
         try:
-            return await task
+            result = await task
+            return result
         finally:
+            # 任何情况都清理 in-flight（成功/异常/取消）
             if self._inflight.get(text_hash) is task:
                 self._inflight.pop(text_hash, None)
 
@@ -70,7 +92,7 @@ class EmbeddingService:
         # 2. 查 L2 Redis (透传 hash)
         l2_val = await global_cache.get_embedding(text, text_hash=text_hash)
         if l2_val:
-            self._l1_cache[text_hash] = l2_val
+            self._l1_set(text_hash, l2_val)
             return l2_val
 
         # 3. 真正调用 API
@@ -79,32 +101,61 @@ class EmbeddingService:
     async def embed_batch_async(self, texts: List[str]) -> List[Optional[List[float]]]:
         """[异步] 批量向量化实现：去重 + 混合缓存 + 智谱 Batch API"""
         if not texts: return []
-        
+
         # 1. 预处理：计算 Hash 并去重
         text_hashes = [self._text_hash(t) for t in texts]
         unique_map = {h: t for h, t in zip(text_hashes, texts)}
-        
-        results_map = {} # {hash: vector}
-        to_fetch_l2 = [] # [(hash, text)]
-        
+
+        results_map: dict[str, List[float]] = {}  # {hash: vector}
+        to_fetch_l2: List[Tuple[str, str]] = []  # [(hash, text)]
+
         # 2. 第一轮：查 L1 & In-flight
         for h, t in unique_map.items():
-            if h in self._l1_cache:
-                results_map[h] = self._l1_cache[h]
+            cached = self._l1_get(h)
+            if cached is not None:
+                results_map[h] = cached
             elif h in self._inflight:
                 results_map[h] = await self._inflight[h]
             else:
                 to_fetch_l2.append((h, t))
 
-        # 3. 第二轮：批量查 L2 (Redis)
+        # 3. 第二轮：批量查 L2 (Redis) —— 用 mget 一次性拿所有
         if to_fetch_l2:
-            # 这里的 get_embedding 目前是单条的，我们可以后续扩展 global_cache 支持 mget
-            for h, t in to_fetch_l2:
-                val = await global_cache.get_embedding(t, text_hash=h)
-                if val:
-                    self._l1_cache[h] = val
-                    results_map[h] = val
-        
+            try:
+                client = await global_cache.get_client()
+                # key 格式与 cache_service._get_key_by_hash("emb", h) 保持一致
+                keys = [f"cache:emb:{h}" for h, _ in to_fetch_l2]
+                vals = await client.mget(*keys)
+                still_missing: List[Tuple[str, str]] = []
+                for (h, _t), raw in zip(to_fetch_l2, vals):
+                    if raw:
+                        try:
+                            vec = json.loads(raw)
+                        except Exception:
+                            vec = None
+                        if vec is not None:
+                            self._l1_set(h, vec)
+                            results_map[h] = vec
+                            continue
+                    still_missing.append((h, _t))
+                to_fetch_l2 = still_missing
+
+                # mget 失败（如 cluster 跨 slot）时回落到单条 get
+                if to_fetch_l2:
+                    for h, t in to_fetch_l2:
+                        val = await global_cache.get_embedding(t, text_hash=h)
+                        if val:
+                            self._l1_set(h, val)
+                            results_map[h] = val
+            except Exception as e:
+                # 兜底：mget 整体失败时回到单条 get
+                logger.warning(f"Embedding L2 mget 失败,回落到单条 get: {e}")
+                for h, t in to_fetch_l2:
+                    val = await global_cache.get_embedding(t, text_hash=h)
+                    if val:
+                        self._l1_set(h, val)
+                        results_map[h] = val
+
         # 4. 第三轮：剩下的真正调用 API (Batch 模式)
         final_miss_hashes = [h for h in unique_map if h not in results_map]
         if final_miss_hashes:
@@ -153,7 +204,7 @@ class EmbeddingService:
                         for h, data_item in zip(final_miss_hashes, resp.data):
                             vec = data_item.embedding
                             results_map[h] = vec
-                            self._l1_cache[h] = vec
+                            self._l1_set(h, vec)
                             await global_cache.set_embedding(unique_map[h], vec, text_hash=h)
                     else:
                         emb_batch.end()
@@ -218,7 +269,7 @@ class EmbeddingService:
                             )
                         except Exception:
                             pass
-                        self._l1_cache[text_hash] = vec
+                        self._l1_set(text_hash, vec)
                         await global_cache.set_embedding(text, vec, text_hash=text_hash)
                         return vec
                     emb_span.end()

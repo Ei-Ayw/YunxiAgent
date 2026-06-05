@@ -11,8 +11,8 @@ anyio BackgroundTask 穿透延迟（Starlette 作者本人承认的 slow path）
 包含：
 - RequestIdMiddleware:      注入 X-Request-Id + contextvars，打通全链路 trace
 - GlobalExceptionMiddleware:  未捕获异常统一包装为 500 JSON
-- CircuitBreakerMiddleware:   滑动窗口熔断，bypass /health
-- RateLimitMiddleware:        Redis 滑动窗口限流（B-8）
+- CircuitBreakerMiddleware:   滑动窗口熔断，bypass /health；支持 SSE 错误帧检测
+- RateLimitMiddleware:        Redis 滑动窗口限流（B-8），SSE 走 SSE 帧
 - IdempotencyMiddleware:      Idempotency-Key 请求去重（B-9）
 """
 import json
@@ -24,6 +24,24 @@ from typing import Awaitable, Callable, Tuple
 from starlette.datastructures import State
 
 from backend.core.logger import logger
+
+
+# ---------------------------------------------------------------------------
+# 工具: 判断当前请求是否为 SSE 流式响应(通过 path 或 accept 头)
+# ---------------------------------------------------------------------------
+_SSE_PATH_SUFFIXES = ("/chat/stream",)
+_SSE_ACCEPT_MARKERS = (b"text/event-stream",)
+
+
+def _is_sse_request(scope: dict) -> bool:
+    """判定当前请求是否要走 SSE 形态(流式响应)。"""
+    path = scope.get("path", "")
+    if any(path.endswith(suf) for suf in _SSE_PATH_SUFFIXES):
+        return True
+    for k, v in scope.get("headers", []):
+        if k == b"accept" and any(m in v for m in _SSE_ACCEPT_MARKERS):
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -265,31 +283,61 @@ class CircuitBreakerMiddleware:
                 logger.info("熔断状态转为 HALF_OPEN，尝试恢复...")
             else:
                 # 否则直接拒绝请求，返回 503 报错
-                body = json.dumps(
-                    {
-                        "status": "error",
-                        "message": "Service Temporarily Unavailable (Circuit Breaker OPEN)",
-                    }
-                ).encode()
-                await send(
-                    {
-                        "type": "http.response.start",
-                        "status": 503,
-                        "headers": [
-                            (b"content-type", b"application/json"),
-                            (b"content-length", str(len(body)).encode()),
-                        ],
-                    }
-                )
-                await send({"type": "http.response.body", "body": body})
+                # 对 SSE 请求也走 SSE 形态(避免前端 EventSource 解析错误)
+                is_sse = _is_sse_request(scope)
+                if is_sse:
+                    sse_body = (
+                        b"data: {\"error\": \"circuit_open\"}\n\n"
+                        b"data: [DONE]\n\n"
+                    )
+                    await send(
+                        {
+                            "type": "http.response.start",
+                            "status": 503,
+                            "headers": [
+                                (b"content-type", b"text/event-stream"),
+                                (b"cache-control", b"no-cache"),
+                                (b"x-yunxi-stream-status", b"error"),
+                            ],
+                        }
+                    )
+                    await send({"type": "http.response.body", "body": sse_body})
+                else:
+                    body = json.dumps(
+                        {
+                            "status": "error",
+                            "message": "Service Temporarily Unavailable (Circuit Breaker OPEN)",
+                        }
+                    ).encode()
+                    await send(
+                        {
+                            "type": "http.response.start",
+                            "status": 503,
+                            "headers": [
+                                (b"content-type", b"application/json"),
+                                (b"content-length", str(len(body)).encode()),
+                            ],
+                        }
+                    )
+                    await send({"type": "http.response.body", "body": body})
                 return
 
         status_seen: list[int] = []
+        sse_error_seen = False
+        is_sse = _is_sse_request(scope)
 
-        # 拦截器：记录下游返回的状态码
+        # 拦截器：记录下游返回的状态码 + 扫描 SSE 错误帧
         async def send_wrapper(message: dict):
+            nonlocal sse_error_seen
             if message["type"] == "http.response.start":
                 status_seen.append(message["status"])
+            elif is_sse and message["type"] == "http.response.body":
+                # 流式响应里只要有 data: {"error": 帧,或者 X-Yunxi-Stream-Status: error
+                # 都视为业务失败,计入熔断统计
+                body_bytes = message.get("body", b"") or b""
+                if not sse_error_seen:
+                    if b'"error"' in body_bytes and body_bytes.startswith(b"data:"):
+                        sse_error_seen = True
             await send(message)
 
         try:
@@ -300,6 +348,9 @@ class CircuitBreakerMiddleware:
 
         # 如果返回的是 500 以上的服务器错误，记为失败
         if status_seen and status_seen[0] >= 500:
+            self._record_failure()
+        # SSE 流里出现错误帧,记为失败
+        elif sse_error_seen:
             self._record_failure()
         # 如果在“半开”状态下请求成功了，说明系统恢复了，合闸！
         elif self.state == "HALF_OPEN":
@@ -366,6 +417,30 @@ class RateLimitMiddleware:
             logger.warning(
                 f"[{req_id}] 限流触发: {identifier} 达 {self.limit}/{self.window_sec}s"
             )
+            # SSE 走 SSE 帧(否则前端 EventSource 会把 200+JSON 当成消息继续解析,导致 [DONE] 之后还吐字符串)
+            is_sse = _is_sse_request(scope)
+            if is_sse:
+                sse_body = (
+                    b"data: {\"error\": \"rate_limited\"}\n\n"
+                    b"data: [DONE]\n\n"
+                )
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 429,
+                        "headers": [
+                            (b"content-type", b"text/event-stream"),
+                            (b"cache-control", b"no-cache"),
+                            (b"retry-after", str(self.window_sec).encode()),
+                            (b"x-ratelimit-limit", str(self.limit).encode()),
+                            (b"x-ratelimit-remaining", b"0"),
+                            (b"x-yunxi-stream-status", b"error"),
+                        ],
+                    }
+                )
+                await send({"type": "http.response.body", "body": sse_body})
+                return
+
             body = json.dumps(
                 {
                     "status": "error",
