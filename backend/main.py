@@ -146,7 +146,13 @@ def create_app() -> FastAPI:
     # 静态文件挂载：允许通过 /data/avatars 访问上传的头像
     avatar_dir = os.path.join(settings.DATA_DIR, "avatars")
     os.makedirs(avatar_dir, exist_ok=True)
-    application.mount("/data/avatars", StaticFiles(directory=avatar_dir), name="avatars")
+    # P3-BBBB1: 关闭 StaticFiles 目录索引,即便有人塞了 index.html 也不会被渲染
+    # html=False 防止 SPA 误命中,check_dir=False 防止目录不存在时抛错
+    application.mount(
+        "/data/avatars",
+        StaticFiles(directory=avatar_dir, html=False, check_dir=False),
+        name="avatars",
+    )
 
     # 注册用户模块路由
     application.include_router(

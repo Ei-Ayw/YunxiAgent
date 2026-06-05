@@ -40,8 +40,11 @@ class EmbeddingService:
 
         # 本地 L1 缓存 (OrderedDict 实现 LRU 淘汰)
         self._l1_cache: "OrderedDict[str, List[float]]" = OrderedDict()
-        # 防击穿：记录正在进行的任务 {text_hash: Task}
+        # 防击穿:记录正在进行的任务 {text_hash: Task}
         self._inflight: dict[str, asyncio.Task] = {}
+        # P3-BBBB2: per-hash lock + 全局 meta lock,防止 in-flight 检查与 task 创建之间竞态
+        self._inflight_gate: dict[str, asyncio.Lock] = {}
+        self._gate_meta_lock = asyncio.Lock()
         self._semaphore = asyncio.Semaphore(10) # 批量模式下可以放宽一点
 
         logger.info(f"向量化服务已启用 L1+L2 混合缓存 (L1 LRU maxsize={self.L1_CACHE_MAXSIZE}) + In-flight 请求合并")
@@ -74,19 +77,30 @@ class EmbeddingService:
         if cached is not None:
             return cached
 
-        if text_hash in self._inflight:
-            logger.debug(f"命中 In-flight 任务合并: {text_hash}")
-            return await self._inflight[text_hash]
-
-        task = asyncio.create_task(self._embed_text_impl(text, text_hash, retries))
-        self._inflight[text_hash] = task
-        try:
-            result = await task
-            return result
-        finally:
-            # 任何情况都清理 in-flight（成功/异常/取消）
-            if self._inflight.get(text_hash) is task:
-                self._inflight.pop(text_hash, None)
+        # P3-BBBB2: per-hash 锁原子化\"检查 + 创建 task\"两个动作
+        # 旧实现两个 await 之间可能插入别的协程,造成同一个 hash 双 task
+        async with self._gate_meta_lock:
+            gate = self._inflight_gate.get(text_hash)
+            if gate is None:
+                gate = asyncio.Lock()
+                self._inflight_gate[text_hash] = gate
+        async with gate:
+            # 双重检查:锁内再看一次
+            existing = self._inflight.get(text_hash)
+            if existing is not None and not existing.done():
+                logger.debug(f"命中 In-flight 任务合并: {text_hash}")
+                return await existing
+            task = asyncio.create_task(self._embed_text_impl(text, text_hash, retries))
+            self._inflight[text_hash] = task
+            try:
+                return await task
+            finally:
+                # 任何情况都清理 in-flight(成功/异常/取消)
+                if self._inflight.get(text_hash) is task:
+                    self._inflight.pop(text_hash, None)
+                # 清理 gate(下一个调用会重建,避免内存泄漏)
+                async with self._gate_meta_lock:
+                    self._inflight_gate.pop(text_hash, None)
 
     async def _embed_text_impl(self, text: str, text_hash: str, retries: int) -> Optional[List[float]]:
         # 2. 查 L2 Redis (透传 hash)

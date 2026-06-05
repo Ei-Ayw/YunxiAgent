@@ -28,10 +28,12 @@ API:
 import atexit
 import os
 import re
-import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Optional, Dict, Any, List
+
+# P3-BBBB3: 内置版本号,_resolve_release() fallback 用
+__version__ = "0.1.0"
 
 from backend.core.config import settings
 from backend.core.logger import logger
@@ -204,26 +206,26 @@ _release: str = ""
 
 
 def _resolve_release() -> str:
-    """优先 env,fallback 到 git short SHA。"""
+    """
+    P3-BBBB3: 不再 fork git 子进程。
+    旧实现在 event loop 上跑 subprocess.run(2s timeout),容器里没 git 就卡死。
+    改用 importlib.metadata 读包版本;若不可用则用内置 __version__。
+    """
     env_release = os.getenv("LANGFUSE_RELEASE")
     if env_release:
         return env_release
     if settings.LANGFUSE_RELEASE:
         return settings.LANGFUSE_RELEASE
+    # 尝试 importlib.metadata 读包版本
     try:
-        out = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-            capture_output=True,
-            text=True,
-            timeout=2,
-        )
-        sha = (out.stdout or "").strip()
-        if sha:
-            return sha
+        from importlib.metadata import version as _pkg_version, PackageNotFoundError
+        try:
+            return _pkg_version("yunxi-agent")
+        except PackageNotFoundError:
+            pass
     except Exception:
         pass
-    return "unknown"
+    return __version__
 
 
 def init_langfuse() -> None:
