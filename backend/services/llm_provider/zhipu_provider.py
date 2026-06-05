@@ -4,12 +4,22 @@
 功能描述: 智谱大模型（GLM 系列）的 LLM 提供商实现。
 无状态化重构：推荐直接在 chat_stream 中通过 kwargs 传递 tools。
 C1 扩展：每次调用上报 Prometheus 指标（tokens / 花费 / 首 Token 延迟）。
+
+v2.1 P0-3: 分阶段超时 + 重试退避参数化
+- httpx.Timeout(connect=5, read=30, write=10, pool=5)
+- max_retries 从硬编码 3 改为 settings.ZHIPU_LLM_MAX_RETRIES (默认 2)
+- retry_delay 改为 settings.ZHIPU_LLM_RETRY_BACKOFF (默认 1.5)
 """
 import asyncio
 import json
 import random
 import time
 from typing import AsyncGenerator, Dict, List, Any, Optional
+
+try:
+    import httpx  # P0-3: 用 httpx.Timeout 替代单一 int 超时
+except ImportError:  # 退化:httpx 不可用时仍可走原有 int timeout
+    httpx = None  # type: ignore
 
 from zhipuai import ZhipuAI
 from zhipuai.core import APIReachLimitError, APIStatusError
@@ -150,13 +160,25 @@ class ZhipuLLMProvider(BaseLLMProvider):
         """
         初始化智谱 LLM 提供商。
         """
-        # 设置默认超时，防止 API 无响应导致挂起
-        # 读取 settings.ZHIPU_LLM_TIMEOUT_SEC（默认 60s），给 4096 tokens 流留余量
-        self._timeout_sec = getattr(settings, "ZHIPU_LLM_TIMEOUT_SEC", 60)
-        self.client = ZhipuAI(api_key=api_key, timeout=self._timeout_sec)
+        # P0-3: 分阶段超时(connect / read / write / pool)而非单一 int
+        # 原 60s 单值超时,流式场景下 read=60s 太长,改 read=30s
+        _connect = int(getattr(settings, "ZHIPU_CONNECT_TIMEOUT_SEC", 5))
+        _read = int(getattr(settings, "ZHIPU_READ_TIMEOUT_SEC", 30))
+        if httpx is not None:
+            # httpx.Timeout 单对象,智谱 SDK 内部走 httpx 透传
+            self._timeout = httpx.Timeout(connect=_connect, read=_read, write=10, pool=5)
+            self._timeout_sec = _read  # 日志显示用
+        else:
+            # 兜底:httpx 不可用时退回单一 int (向后兼容)
+            self._timeout_sec = int(getattr(settings, "ZHIPU_LLM_TIMEOUT_SEC", 60))
+            self._timeout = self._timeout_sec
+        self.client = ZhipuAI(api_key=api_key, timeout=self._timeout)
         self.default_model = default_model
         self._legacy_tools: List[Dict[str, Any]] = []
-        logger.info(f"智谱 LLM 提供商初始化完成，默认模型: {default_model}, 超时={self._timeout_sec}s")
+        logger.info(
+            f"智谱 LLM 提供商初始化完成, 默认模型: {default_model}, "
+            f"超时: connect={_connect}s read={_read}s"
+        )
 
     def bind_tools(self, tools: List[Dict[str, Any]]) -> None:
         """
@@ -222,8 +244,8 @@ class ZhipuLLMProvider(BaseLLMProvider):
         completion_text = ""
         usage_from_api: Optional[Dict[str, int]] = None
 
-        max_retries = 3
-        retry_delay = 1.0
+        max_retries = int(getattr(settings, "ZHIPU_LLM_MAX_RETRIES", 2))  # P0-3: 从 3 降为 2
+        retry_delay = float(getattr(settings, "ZHIPU_LLM_RETRY_BACKOFF", 1.5))  # P0-3: 退避基数 1.5s
 
         # 整个重试循环包成一个 chain span（继承 orchestrator 的 trace contextvars）
         retry_cm = langfuse_span(

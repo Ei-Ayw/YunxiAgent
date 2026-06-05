@@ -177,6 +177,45 @@ export const getSessionFeedback = async (sessionId) => {
 
 /* --- 流式对话 --- */
 
+// P0-3: SSE 默认超时时间(2 分钟),超时后 abort 并抛错给 UI
+const STREAM_TIMEOUT_MS = 120000
+// P0-3: 自动重连参数(指数退避 1s/2s/4s/8s)
+const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16000]
+const MAX_RETRY_COUNT = 5
+
+/**
+ * P0-3: 对 fetchAgentStream 增加自动重连(指数退避)。
+ * 网络断开 / 超时会触发重试,直到成功或重试次数耗尽。
+ *
+ * @param {string} sessionId
+ * @param {string} prompt
+ * @param {(type, payload) => void} onEvent
+ * @param {AbortSignal} signal - 来自调用方的中止信号
+ * @param {{ onRetry?: (info: { attempt: number, delayMs: number, reason: string }) => void }} [opts]
+ */
+export const fetchAgentStreamWithRetry = async (sessionId, prompt, onEvent, signal, opts = {}) => {
+  let lastError = null
+  for (let attempt = 0; attempt <= MAX_RETRY_COUNT; attempt++) {
+    if (signal?.aborted) {
+      const e = new Error('aborted')
+      e.name = 'AbortError'
+      throw e
+    }
+    try {
+      await fetchAgentStream(sessionId, prompt, onEvent, signal)
+      return
+    } catch (err) {
+      lastError = err
+      if (err?.name === 'AbortError') throw err
+      if (attempt >= MAX_RETRY_COUNT) break
+      const delay = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)]
+      try { opts.onRetry?.({ attempt: attempt + 1, delayMs: delay, reason: err?.message || 'unknown' }) } catch (_) {}
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
+  }
+  throw lastError || new Error('SSE stream failed after retries')
+}
+
 /**
  * 解析单行 SSE data: 字段,把识别到的事件通过 onEvent(type, payload) 抛出。
  * 返回值: 若该行触发了"有用事件"(text / trace / tool_result / langfuse / error),
@@ -276,20 +315,53 @@ const parseSseLine = (line, onEvent, ctx = {}) => {
 
 /**
  * P0-E: 第四个参数支持 AbortSignal,可在外部中止流式请求
+ * P0-3: 增加 STREAM_TIMEOUT_MS 超时,超时后 abort 并抛错
  */
 export const fetchAgentStream = async (sessionId, prompt, onEvent, signal) => {
-  const response = await fetch(`${API_BASE_URL}/chat/stream`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      session_id: sessionId,
-      prompt: prompt,
-      model: 'glm-4-flash',
-    }),
-    signal,
-  })
+  // P0-3: 设置整体超时计时器
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => {
+    try { controller.abort() } catch (_) {}
+  }, STREAM_TIMEOUT_MS)
+  // 若调用方传入自己的 signal,中止时同步触发
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timeoutId)
+      const e = new Error('aborted')
+      e.name = 'AbortError'
+      throw e
+    }
+    signal.addEventListener('abort', () => {
+      try { controller.abort() } catch (_) {}
+    }, { once: true })
+  }
 
-  if (!response.ok) throw new Error(`请求失败，HTTP 状态码: ${response.status}`)
+  let response
+  try {
+    response = await fetch(`${API_BASE_URL}/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        session_id: sessionId,
+        prompt: prompt,
+        model: 'glm-4-flash',
+      }),
+      signal: controller.signal,
+    })
+  } catch (err) {
+    clearTimeout(timeoutId)
+    if (err?.name === 'AbortError' || controller.signal.aborted) {
+      const e = new Error('SSE 请求超时或被中止')
+      e.name = 'AbortError'
+      throw e
+    }
+    throw err
+  }
+
+  if (!response.ok) {
+    clearTimeout(timeoutId)
+    throw new Error(`请求失败,HTTP 状态码: ${response.status}`)
+  }
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder('utf-8')
@@ -311,19 +383,45 @@ export const fetchAgentStream = async (sessionId, prompt, onEvent, signal) => {
     return false
   }
 
-  while (!done) {
-    const { value, done: doneReading } = await reader.read()
-    done = doneReading
+  try {
+    while (!done) {
+      // P0-3: 每次 read 也套一个超时,避免长时间没数据
+      const readPromise = reader.read()
+      const timer = setTimeout(() => {
+        try { controller.abort() } catch (_) {}
+      }, STREAM_TIMEOUT_MS)
+      let value, doneReading
+      try {
+        const result = await readPromise
+        value = result.value
+        doneReading = result.done
+      } catch (err) {
+        clearTimeout(timer)
+        if (err?.name === 'AbortError' || controller.signal.aborted) {
+          const e = new Error('SSE 流读取超时或被中止')
+          e.name = 'AbortError'
+          throw e
+        }
+        throw err
+      }
+      clearTimeout(timer)
+      done = doneReading
 
-    if (value) {
-      sseBuffer += decoder.decode(value, { stream: true })
-      const events = sseBuffer.split('\n\n')
-      sseBuffer = events.pop() || ''
+      if (value) {
+        sseBuffer += decoder.decode(value, { stream: true })
+        const events = sseBuffer.split('\n\n')
+        sseBuffer = events.pop() || ''
 
-      for (const evt of events) {
-        if (processLines(evt)) return
+        for (const evt of events) {
+          if (processLines(evt)) {
+            clearTimeout(timeoutId)
+            return
+          }
+        }
       }
     }
+  } finally {
+    clearTimeout(timeoutId)
   }
 
   // 收尾:处理可能残留的 buffer(没有 \n\n 结尾的最后一条事件)
@@ -332,6 +430,6 @@ export const fetchAgentStream = async (sessionId, prompt, onEvent, signal) => {
   }
 
   if (!emittedUsefulEvent) {
-    onEvent('error', '本次流式响应未返回可渲染内容，请查看后端日志。')
+    onEvent('error', '本次流式响应未返回可渲染内容,请查看后端日志。')
   }
 }

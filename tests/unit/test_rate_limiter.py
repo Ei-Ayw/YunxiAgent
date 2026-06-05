@@ -4,12 +4,12 @@
 覆盖:
 - 滑动窗口放行：Lua 返回 {1, N} → (True, N)
 - 滑动窗口拦截：Lua 返回 {0, 0} → (False, 0)
-- Redis 异常：Fail-open 放行
+- Redis 异常：Fail-closed 抛 RateLimiterUnavailable (P0-4 安全修复)
 """
 import pytest
 from unittest.mock import AsyncMock, patch
 
-from backend.api.rate_limiter import RateLimiter
+from backend.api.rate_limiter import RateLimiter, RateLimiterUnavailable
 
 
 @pytest.mark.asyncio
@@ -46,8 +46,8 @@ async def test_check_blocked():
 
 
 @pytest.mark.asyncio
-async def test_check_fail_open_on_redis_error():
-    """Redis 异常时 fail-open 放行"""
+async def test_check_fail_closed_on_redis_error():
+    """Redis 异常时 fail-closed 抛 RateLimiterUnavailable (P0-4 安全修复)"""
     import redis.asyncio as redis
 
     limiter = RateLimiter()
@@ -56,10 +56,8 @@ async def test_check_fail_open_on_redis_error():
     fake_client.script_load = AsyncMock(side_effect=redis.ConnectionError("boom"))
 
     with patch.object(limiter, "_client", return_value=fake_client):
-        allowed, remaining = await limiter.check("uid:alice", limit=10, window_sec=60)
-
-    assert allowed is True
-    assert remaining == -1
+        with pytest.raises(RateLimiterUnavailable):
+            await limiter.check("uid:alice", limit=10, window_sec=60)
 
 
 @pytest.mark.asyncio

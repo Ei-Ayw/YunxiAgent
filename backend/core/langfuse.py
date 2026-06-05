@@ -140,42 +140,59 @@ _PII_PATTERNS: List[tuple] = [
 
 
 def _mask_pii(data, **kwargs):
-    """递归对 str/dict/list/tuple/set/dataclass 做 PII 脱敏,其他类型原样返回。"""
-    if isinstance(data, str):
-        for pat, repl in _PII_PATTERNS:
-            data = pat.sub(repl, data)
-        data = _apply_pii_to_str(data)
-        # JSON 启发式: 字符串看起来是 JSON object/array 就尝试解析再脱敏
-        stripped = data.lstrip()
-        if stripped.startswith(("{", "[")):
-            try:
-                import json
-                parsed = json.loads(data)
-                masked = _mask_pii(parsed, **kwargs)
-                return json.dumps(masked, ensure_ascii=False, default=str)
-            except Exception:
-                pass
-        return data
-    if isinstance(data, dict):
-        return {k: _mask_pii(v, **kwargs) for k, v in data.items()}
-    if isinstance(data, list):
-        return [_mask_pii(v, **kwargs) for v in data]
-    if isinstance(data, tuple):
-        return tuple(_mask_pii(v, **kwargs) for v in data)
-    if isinstance(data, set):
-        return {_mask_pii(v, **kwargs) for v in data}
-    if isinstance(data, frozenset):
-        return frozenset(_mask_pii(v, **kwargs) for v in data)
-    # dataclass 实例: 遍历字段递归
-    if hasattr(data, "__dataclass_fields__"):
-        try:
-            from dataclasses import is_dataclass, asdict
-            if is_dataclass(data):
-                return {f.name: _mask_pii(getattr(data, f.name), **kwargs)
-                        for f in data.__dataclass_fields__.values()}
-        except Exception:
+    """递归对 str/dict/list/tuple/set/dataclass 做 PII 脱敏,其他类型原样返回。
+
+    P0-1: fail-closed 语义。任何子步骤抛异常,立即返回 ``<PII_MASK_FAILED>``
+    (针对 str) 或原 data(针对非 str)绝不原样泄露原始 PII。
+    """
+    try:
+        if isinstance(data, str):
+            for pat, repl in _PII_PATTERNS:
+                data = pat.sub(repl, data)
+            data = _apply_pii_to_str(data)
+            # JSON 启发式: 字符串看起来是 JSON object/array 就尝试解析再脱敏
+            stripped = data.lstrip()
+            if stripped.startswith(("{", "[")):
+                try:
+                    import json
+                    parsed = json.loads(data)
+                    masked = _mask_pii(parsed, **kwargs)
+                    return json.dumps(masked, ensure_ascii=False, default=str)
+                except Exception:
+                    pass
             return data
-    return data
+        if isinstance(data, dict):
+            return {k: _mask_pii(v, **kwargs) for k, v in data.items()}
+        if isinstance(data, list):
+            return [_mask_pii(v, **kwargs) for v in data]
+        if isinstance(data, tuple):
+            return tuple(_mask_pii(v, **kwargs) for v in data)
+        if isinstance(data, set):
+            return {_mask_pii(v, **kwargs) for v in data}
+        if isinstance(data, frozenset):
+            return frozenset(_mask_pii(v, **kwargs) for v in data)
+        # dataclass 实例: 遍历字段递归
+        if hasattr(data, "__dataclass_fields__"):
+            try:
+                from dataclasses import is_dataclass, asdict
+                if is_dataclass(data):
+                    return {f.name: _mask_pii(getattr(data, f.name), **kwargs)
+                            for f in data.__dataclass_fields__.values()}
+            except Exception:
+                return data
+        return data
+    except Exception as _mask_err:
+        # P0-1: 永不返回原值。对 str 必须返回掩码占位符以阻断 PII 泄露
+        try:
+            logger.exception("PII mask 失败,降级返回占位符: %s", _mask_err)
+        except Exception:
+            pass
+        if isinstance(data, str):
+            return "<PII_MASK_FAILED>"
+        # 非 str 类型:无法准确"占位",返回空容器优于原值
+        if isinstance(data, (dict, list, tuple, set, frozenset)):
+            return type(data)()
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -442,7 +459,9 @@ def langfuse_trace(
     with 块退出时 root observation 自动 end。
 
     关键:
-    - __exit__ 永远不抛异常(避免与 SSE cancel / CancelledError 冲突)
+    - P0-2: __exit__ 接收 exc_info,异常时把 level=ERROR + status_message 写入 observation,
+      否则 Langfuse UI 上整条 trace 看不到错误状态。
+    - __exit__ 自身永不抛异常(避免与 SSE cancel / CancelledError 冲突)
     - trace_seed 用于 deterministic trace_id(可从 session_id 推)
     - turn_idx: 同 session 下的回合序号,**同 session 不同 turn 必须用不同 seed**,
       避免并发请求(用户同时发两条消息)的 trace 合并到同一 trace_id。
@@ -454,54 +473,85 @@ def langfuse_trace(
 
     span_cm = None
     entered = False
+    exc_info: tuple = ()
     try:
-        try:
-            kwargs = dict(
-                name=name,
-                as_type=as_type,
-                metadata=metadata or {},
-                level=level,
-            )
-            # deterministic trace_id(让同一 session 的多次请求能稳定关联)
-            # 优先用 trace_seed,其次 turn_idx + session_id,最后回落到 session_id
-            if trace_seed:
-                seed = str(trace_seed)[:200]
-            elif turn_idx is not None and session_id is not None:
-                seed = f"{session_id}:{turn_idx}"[:200]
-            else:
-                seed = session_id
-            if seed:
-                try:
-                    det_id = _client.create_trace_id(seed=seed)
-                    kwargs["trace_context"] = {"trace_id": det_id}
-                except Exception:
-                    pass
-
-            span_cm = _client.start_as_current_observation(**kwargs)
-            root_span = span_cm.__enter__()
-            entered = True
+        kwargs = dict(
+            name=name,
+            as_type=as_type,
+            metadata=metadata or {},
+            level=level,
+        )
+        # deterministic trace_id(让同一 session 的多次请求能稳定关联)
+        # 优先用 trace_seed,其次 turn_idx + session_id,最后回落到 session_id
+        if trace_seed:
+            seed = str(trace_seed)[:200]
+        elif turn_idx is not None and session_id is not None:
+            seed = f"{session_id}:{turn_idx}"[:200]
+        else:
+            seed = session_id
+        if seed:
             try:
-                trace_kwargs = {}
-                if session_id is not None:
-                    trace_kwargs["session_id"] = str(session_id)[:200]
-                if user_id is not None:
-                    trace_kwargs["user_id"] = str(user_id)[:200]
-                if tags is not None:
-                    trace_kwargs["tags"] = tags
-                if trace_kwargs:
-                    _client.update_current_trace(**trace_kwargs)
-            except Exception as e:
-                logger.debug(f"update_current_trace 失败: {e}")
+                det_id = _client.create_trace_id(seed=seed)
+                kwargs["trace_context"] = {"trace_id": det_id}
+            except Exception:
+                pass
+
+        span_cm = _client.start_as_current_observation(**kwargs)
+        root_span = span_cm.__enter__()
+        entered = True
+        try:
+            trace_kwargs = {}
+            if session_id is not None:
+                trace_kwargs["session_id"] = str(session_id)[:200]
+            if user_id is not None:
+                trace_kwargs["user_id"] = str(user_id)[:200]
+            if tags is not None:
+                trace_kwargs["tags"] = tags
+            if trace_kwargs:
+                _client.update_current_trace(**trace_kwargs)
+        except Exception as e:
+            logger.debug(f"update_current_trace 失败: {e}")
+        try:
             yield _wrap_compat(root_span)
+        except BaseException as _yield_exc:
+            # P0-2: 捕获 with 块抛出的异常,把 exc_info 透传给 span.__exit__,
+            # 这样 Langfuse SDK 会把 trace 标记为 ERROR 并写入 status_message
+            exc_info = (type(_yield_exc), _yield_exc, _yield_exc.__traceback__)
+            try:
+                _set_observation_error(root_span, _yield_exc)
+            except Exception:
+                pass
+            raise
         finally:
             if entered and span_cm is not None:
                 try:
-                    span_cm.__exit__(None, None, None)
+                    # P0-2: 把 exc_info 透传给 SDK 的 __exit__,让 Langfuse 标 ERROR
+                    span_cm.__exit__(*exc_info)
                 except Exception as e:
                     logger.debug(f"langfuse_trace __exit__ 失败 (已吞): {e}")
     except Exception as e:
         logger.debug(f"langfuse_trace 异常: {e}")
         yield _NoOpHandle()
+
+
+def _set_observation_error(obs, exc: BaseException) -> None:
+    """把异常写到 Langfuse observation 上(优先兼容 .update,fallback 到 .end)。"""
+    if obs is None:
+        return
+    err_text = f"{type(exc).__name__}: {exc}"[:500]
+    try:
+        # v3 LangfuseSpan/Generation 的 .update() 支持 level + status_message
+        if hasattr(obs, "update"):
+            try:
+                obs.update(level="ERROR", status_message=err_text)
+                return
+            except TypeError:
+                # 兼容旧签名(只接受 metadata 等)
+                pass
+        if hasattr(obs, "set_level"):
+            obs.set_level(level="ERROR", status_message=err_text)
+    except Exception:
+        pass
 
 
 @contextmanager
@@ -514,30 +564,42 @@ def langfuse_span(
     status_message: Optional[str] = None,
     _parent_unused=None,
 ):
-    """子 span 上下文管理器。__exit__ 永不抛异常。"""
+    """子 span 上下文管理器。
+
+    P0-2: __exit__ 接收 exc_info,异常时把 level=ERROR + status_message 写入 observation。
+    """
     if not _ENABLED or _client is None:
         yield _NoOpHandle()
         return
 
     span_cm = None
     entered = False
+    exc_info: tuple = ()
     try:
+        span_cm = _client.start_as_current_observation(
+            name=name,
+            as_type=as_type,
+            input=input,
+            metadata=metadata or {},
+            level=level,
+            status_message=str(status_message)[:500] if status_message else None,
+        )
+        span = span_cm.__enter__()
+        entered = True
         try:
-            span_cm = _client.start_as_current_observation(
-                name=name,
-                as_type=as_type,
-                input=input,
-                metadata=metadata or {},
-                level=level,
-                status_message=str(status_message)[:500] if status_message else None,
-            )
-            span = span_cm.__enter__()
-            entered = True
             yield _wrap_compat(span)
+        except BaseException as _yield_exc:
+            # P0-2: 捕获 with 块抛出的 exc,塞 exc_info
+            exc_info = (type(_yield_exc), _yield_exc, _yield_exc.__traceback__)
+            try:
+                _set_observation_error(span, _yield_exc)
+            except Exception:
+                pass
+            raise
         finally:
             if entered and span_cm is not None:
                 try:
-                    span_cm.__exit__(None, None, None)
+                    span_cm.__exit__(*exc_info)
                 except Exception as e:
                     logger.debug(f"langfuse_span __exit__ 失败 (已吞): {e}")
     except Exception as e:
@@ -556,8 +618,9 @@ def langfuse_generation(
     status_message: Optional[str] = None,
     _parent_unused=None,
 ):
-    """LLM generation 上下文管理器。__exit__ 永不抛异常。
+    """LLM generation 上下文管理器。
 
+    P0-2: __exit__ 接收 exc_info,异常时把 level=ERROR + status_message 写入 observation。
     input 推荐传完整 messages 列表(便于 Langfuse UI 直接看 prompt 内容)。
     """
     if not _ENABLED or _client is None:
@@ -566,24 +629,33 @@ def langfuse_generation(
 
     gen_cm = None
     entered = False
+    exc_info: tuple = ()
     try:
+        gen_cm = _client.start_as_current_observation(
+            name=name,
+            as_type=as_type,
+            model=model,
+            input=input,
+            metadata=metadata or {},
+            level=level,
+            status_message=str(status_message)[:500] if status_message else None,
+        )
+        gen = gen_cm.__enter__()
+        entered = True
         try:
-            gen_cm = _client.start_as_current_observation(
-                name=name,
-                as_type=as_type,
-                model=model,
-                input=input,
-                metadata=metadata or {},
-                level=level,
-                status_message=str(status_message)[:500] if status_message else None,
-            )
-            gen = gen_cm.__enter__()
-            entered = True
             yield _wrap_compat(gen)
+        except BaseException as _yield_exc:
+            # P0-2: 捕获 with 块抛出的 exc,塞 exc_info
+            exc_info = (type(_yield_exc), _yield_exc, _yield_exc.__traceback__)
+            try:
+                _set_observation_error(gen, _yield_exc)
+            except Exception:
+                pass
+            raise
         finally:
             if entered and gen_cm is not None:
                 try:
-                    gen_cm.__exit__(None, None, None)
+                    gen_cm.__exit__(*exc_info)
                 except Exception as e:
                     logger.debug(f"langfuse_generation __exit__ 失败 (已吞): {e}")
     except Exception as e:

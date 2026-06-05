@@ -10,10 +10,15 @@ v2.0 改造要点:
 - 改为通过 ContextAssembler.assemble() 获取预算化的上下文
 - 首轮推理使用完整组装（含历史检索），后续轮次使用工具续推组装
 - 会话结束后异步归档到历史记忆（ES）
+
+v2.1 P0 性能改造:
+- P0-1 ReAct 一次 25 次串行 PG 写 -> 批量 (add_messages_bulk)
+- P0-2 _active_sessions 进程内 dict -> Redis SETNX 分布式锁
 """
 import json
 import asyncio
 import time
+import uuid
 from typing import AsyncGenerator, List, Dict, Any, Optional
 
 from backend.core.config import settings
@@ -29,6 +34,7 @@ from backend.core.langfuse import (
 from backend.core.logger import logger
 from backend.core.token_budget import TokenBudget, create_budget_for_model
 from backend.services.memory.memory_manager import MemoryManager
+from backend.services.memory.session_cache import session_cache
 from backend.services.memory.context_assembler import ContextAssembler
 from backend.services.memory.history_retriever import HistoryRetriever
 from backend.services.tool_manager import registry
@@ -52,23 +58,72 @@ class AgentOrchestrator:
         self.memory = memory
         self.assembler = context_assembler
         self.retriever = history_retriever
-        # 同 session 并发互斥:同一 session_id 只允许一个 in-flight 推理流,
-        # 避免重复 LLM 费用与上下文污染。
-        self._active_sessions: Dict[str, int] = {}
-        logger.info("Agent 编排器 v2.0 初始化完成 (三层记忆 + Token 预算)")
+        # P0-2: 用 Redis SETNX 替代进程内 dict,实现跨进程互斥
+        # 本进程 uuid 作为 lock owner,释放时做 compare-and-delete 防止误删
+        self._instance_owner_id: str = str(uuid.uuid4())
+        # P0-11: 强引用所有后台 archive task,避免被 GC 提前回收导致异常静默丢失
+        self._archive_tasks: "set[asyncio.Task]" = set()
+        logger.info(
+            f"Agent 编排器 v2.0 初始化完成 (三层记忆 + Token 预算, owner_id={self._instance_owner_id[:8]})"
+        )
+
+    def safe_create_task(
+        self,
+        coro,
+        name: str = "bg_task",
+        track_in_archive: bool = False,
+    ) -> asyncio.Task:
+        """
+        P0-9: 包一层 asyncio.create_task,内部 add_done_callback,
+        让 background task 的异常能被 logger.exception 捕获,不再静默丢失。
+        P0-11: 当 track_in_archive=True 时,把 task 强引用进 self._archive_tasks,
+        回调里再 discard,避免被 GC 提前回收。
+
+        等价于:asyncio.create_task(coro) + add_done_callback(_on_done)
+        推荐用法:
+            self.safe_create_task(coro, name="foo")
+            # 等价 raw 写法 (不再使用):
+            # task = asyncio.create_task(coro)
+            # task.add_done_callback(_log_task_exception)
+        """
+        # 真正调用 asyncio.create_task 处
+        task = asyncio.create_task(coro, name=name)
+
+        def _on_done(t: asyncio.Task) -> None:
+            try:
+                exc = t.exception()
+                if exc is not None:
+                    logger.exception(
+                        f"Background task failed: {name} exc={exc!r}"
+                    )
+            except asyncio.CancelledError:
+                # task 被取消是正常路径,不要当异常
+                pass
+            except Exception as cb_err:
+                logger.warning(f"_on_done 回调异常(已吞): {cb_err}")
+            finally:
+                if track_in_archive:
+                    self._archive_tasks.discard(t)
+
+        task.add_done_callback(_on_done)
+        if track_in_archive:
+            self._archive_tasks.add(task)
+        return task
 
     async def handle_chat_stream(
         self, session_id: str, prompt: str, **kwargs
     ) -> AsyncGenerator[str, None]:
-        # 同 session 并发互斥:简化方案,直接拒绝第二个并发请求(不阻塞)。
-        if self._active_sessions.get(session_id, 0) > 0:
+        # P0-2: Redis SETNX 分布式锁 (跨进程)
+        # owner 串入 session_id 让不同 session 不互相干扰
+        lock_owner = f"{self._instance_owner_id}:{session_id}"
+        acquired = await session_cache.acquire_session_lock(session_id, lock_owner)
+        if not acquired:
             logger.warning(
-                f"会话 {session_id[:8]} 正在处理中,拒绝并发请求"
+                f"会话 {session_id[:8]} 正在处理中,拒绝并发请求 (Redis 锁失败)"
             )
-            yield f"data: {json.dumps({'error': '该 session 正在处理中,请稍后'}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'error': 'session is processing, retry later'}, ensure_ascii=False)}\n\n"
             yield "data: [DONE]\n\n"
             return
-        self._active_sessions[session_id] = 1
         try:
             model = kwargs.get("model", settings.DEFAULT_MODEL)
             with langfuse_trace(
@@ -89,7 +144,11 @@ class AgentOrchestrator:
                 async for chunk in self._do_handle_chat_stream(session_id, prompt, lf_trace=trace, **kwargs):
                     yield chunk
         finally:
-            self._active_sessions.pop(session_id, None)
+            # P0-2: 释放 Redis 锁 (Lua 脚本保证只删自己的)
+            try:
+                await session_cache.release_session_lock(session_id, lock_owner)
+            except Exception as _rel_err:
+                logger.debug(f"释放 session 锁失败(已吞): {_rel_err}")
 
     async def _do_handle_chat_stream(
         self,
@@ -98,6 +157,13 @@ class AgentOrchestrator:
         lf_trace=None,
         **kwargs,
     ) -> AsyncGenerator[str, None]:
+        # P0-1: 批量写入缓冲区。整个 ReAct loop 内的所有 add_message /
+        # add_message_with_tool_result / add_trace_event 都先 append 到这里,
+        # 在函数末尾统一一次 add_messages_bulk。
+        # 之前每轮约 6-10 次串行 PG INSERT, 5 轮 + 1 用户 = ~50 次往返,
+        # 改造后压成 1 次往返。
+        _pending_messages: List[Dict[str, Any]] = []
+
         # 0. 获取用户信息并创建 # 1. 基础配置
         init_span = langfuse_span(
             lf_trace, "agent.turn.initialize",
@@ -115,10 +181,10 @@ class AgentOrchestrator:
         finally:
             init_span.end()
 
-        # 1. 记录用户消息到持久化存储
+        # 1. 记录用户消息 -> 入 buffer (P0-1)
         mem_span = langfuse_span(lf_trace, "agent.memory.add_user_message", as_type="chain")
         try:
-            await self.memory.add_message(session_id=session_id, role="user", content=prompt)
+            _pending_messages.append({"role": "user", "content": prompt})
         finally:
             mem_span.end()
 
@@ -204,14 +270,19 @@ class AgentOrchestrator:
                 "content": "开始推理"
             }
             yield f"data: {json.dumps({'trace': trace_start}, ensure_ascii=False)}\n\n"
-            await self.memory.add_trace_event(
-                session_id=session_id,
-                round_num=current_turn,
-                stage="reasoning_start",
-                title=f"第 {current_turn} 轮推理",
-                content="开始推理",
-                status="running",
-            )
+            # P0-1: trace 事件入 buffer,函数末尾一次性批量写
+            _pending_messages.append({
+                "role": "trace",
+                "tool_call_id": str(current_turn),
+                "name": "reasoning_start",
+                "content": json.dumps({
+                    "round": current_turn,
+                    "stage": "reasoning_start",
+                    "title": f"第 {current_turn} 轮推理",
+                    "content": "开始推理",
+                    "status": "running",
+                }, ensure_ascii=False),
+            })
 
             assistant_text_accumulator = ""
             reasoning_text_accumulator = ""
@@ -373,13 +444,12 @@ class AgentOrchestrator:
                 # 5. 处理工具调用
                 tools_duration = 0
                 if current_tool_calls:
-                    # 记录助手意图
-                    await self.memory.add_message(
-                        session_id=session_id,
-                        role="assistant",
-                        content=assistant_text_accumulator or None,
-                        tool_calls=current_tool_calls
-                    )
+                    # P0-1: 助手意图入 buffer
+                    _pending_messages.append({
+                        "role": "assistant",
+                        "content": assistant_text_accumulator or None,
+                        "tool_calls": current_tool_calls,
+                    })
 
                     # 并发执行独立工具 (Optimization)
                     async def run_tool(tc):
@@ -431,14 +501,19 @@ class AgentOrchestrator:
                         "content": f"执行工具: {tool_names_str}"
                     }
                     yield f"data: {json.dumps({'trace': trace_tool_batch}, ensure_ascii=False)}\n\n"
-                    await self.memory.add_trace_event(
-                        session_id=session_id,
-                        round_num=current_turn,
-                        stage="tool_call",
-                        title=f"第 {current_turn} 轮推理",
-                        content=f"执行工具: {tool_names_str}",
-                        status="running",
-                    )
+                    # P0-1: tool_call trace 入 buffer
+                    _pending_messages.append({
+                        "role": "trace",
+                        "tool_call_id": str(current_turn),
+                        "name": "tool_call",
+                        "content": json.dumps({
+                            "round": current_turn,
+                            "stage": "tool_call",
+                            "title": f"第 {current_turn} 轮推理",
+                            "content": f"执行工具: {tool_names_str}",
+                            "status": "running",
+                        }, ensure_ascii=False),
+                    })
 
                     for tc in current_tool_calls:
                         yield f"data: {json.dumps({'trace': {'type': 'tool_call', 'title': tc['function']['name'], 'content': tc['function']['arguments']}}, ensure_ascii=False)}\n\n"
@@ -463,12 +538,13 @@ class AgentOrchestrator:
 
                     # 统一记录观测结果，并实时回传给前端
                     for tc_id, fname, observation in results:
-                        await self.memory.add_message_with_tool_result(
-                            session_id=session_id,
-                            tool_call_id=tc_id,
-                            name=fname,
-                            content=observation
-                        )
+                        # P0-1: tool 结果入 buffer
+                        _pending_messages.append({
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "name": fname,
+                            "content": observation,
+                        })
                         yield f"data: {json.dumps({'tool_result': {'tool_call_id': tc_id, 'name': fname, 'content': observation, 'round': current_turn, 'stage': 'tool_result', 'status': 'success'}}, ensure_ascii=False)}\n\n"
                         trace_tool_result = {
                             "round": current_turn,
@@ -478,14 +554,19 @@ class AgentOrchestrator:
                             "content": f"{fname}: {observation}"
                         }
                         yield f"data: {json.dumps({'trace': trace_tool_result}, ensure_ascii=False)}\n\n"
-                        await self.memory.add_trace_event(
-                            session_id=session_id,
-                            round_num=current_turn,
-                            stage="tool_result",
-                            title=f"第 {current_turn} 轮推理",
-                            content=f"{fname}: {observation}",
-                            status="success",
-                        )
+                        # P0-1: tool_result trace 入 buffer
+                        _pending_messages.append({
+                            "role": "trace",
+                            "tool_call_id": str(current_turn),
+                            "name": "tool_result",
+                            "content": json.dumps({
+                                "round": current_turn,
+                                "stage": "tool_result",
+                                "title": f"第 {current_turn} 轮推理",
+                                "content": f"{fname}: {observation}",
+                                "status": "success",
+                            }, ensure_ascii=False),
+                        })
 
                     # 汇报本轮性能指标
                     metrics = {
@@ -503,14 +584,19 @@ class AgentOrchestrator:
                         "content": json.dumps(metrics, ensure_ascii=False)
                     }
                     yield f"data: {json.dumps({'trace': trace_time_cost}, ensure_ascii=False)}\n\n"
-                    await self.memory.add_trace_event(
-                        session_id=session_id,
-                        round_num=current_turn,
-                        stage="time_cost",
-                        title=f"第 {current_turn} 轮推理",
-                        content=json.dumps(metrics, ensure_ascii=False),
-                        status="success",
-                    )
+                    # P0-1: time_cost trace 入 buffer
+                    _pending_messages.append({
+                        "role": "trace",
+                        "tool_call_id": str(current_turn),
+                        "name": "time_cost",
+                        "content": json.dumps({
+                            "round": current_turn,
+                            "stage": "time_cost",
+                            "title": f"第 {current_turn} 轮推理",
+                            "content": json.dumps(metrics, ensure_ascii=False),
+                            "status": "success",
+                        }, ensure_ascii=False),
+                    })
                     trace_end = {
                         "round": current_turn,
                         "stage": "reasoning_end",
@@ -519,14 +605,19 @@ class AgentOrchestrator:
                         "content": "本轮结束，进入下一轮"
                     }
                     yield f"data: {json.dumps({'trace': trace_end}, ensure_ascii=False)}\n\n"
-                    await self.memory.add_trace_event(
-                        session_id=session_id,
-                        round_num=current_turn,
-                        stage="reasoning_end",
-                        title=f"第 {current_turn} 轮推理",
-                        content="本轮结束，进入下一轮",
-                        status="success",
-                    )
+                    # P0-1: reasoning_end trace 入 buffer
+                    _pending_messages.append({
+                        "role": "trace",
+                        "tool_call_id": str(current_turn),
+                        "name": "reasoning_end",
+                        "content": json.dumps({
+                            "round": current_turn,
+                            "stage": "reasoning_end",
+                            "title": f"第 {current_turn} 轮推理",
+                            "content": "本轮结束，进入下一轮",
+                            "status": "success",
+                        }, ensure_ascii=False),
+                    })
 
                     continue
 
@@ -540,11 +631,11 @@ class AgentOrchestrator:
                     if final_text.strip():
                         yield f"data: {json.dumps({'content': final_text}, ensure_ascii=False)}\n\n"
                         final_response_emitted = True
-                        await self.memory.add_message(
-                            session_id=session_id,
-                            role="assistant",
-                            content=final_text
-                        )
+                        # P0-1: 最终 assistant 入 buffer
+                        _pending_messages.append({
+                            "role": "assistant",
+                            "content": final_text,
+                        })
                     else:
                         yield f"data: {json.dumps({'error': 'LLM 未返回可展示正文，请检查上游响应'}, ensure_ascii=False)}\n\n"
 
@@ -563,14 +654,19 @@ class AgentOrchestrator:
                         "content": "本轮结束"
                     }
                     yield f"data: {json.dumps({'trace': trace_end}, ensure_ascii=False)}\n\n"
-                    await self.memory.add_trace_event(
-                        session_id=session_id,
-                        round_num=current_turn,
-                        stage="reasoning_end",
-                        title=f"第 {current_turn} 轮推理",
-                        content="本轮结束",
-                        status="success",
-                    )
+                    # P0-1: reasoning_end trace 入 buffer
+                    _pending_messages.append({
+                        "role": "trace",
+                        "tool_call_id": str(current_turn),
+                        "name": "reasoning_end",
+                        "content": json.dumps({
+                            "round": current_turn,
+                            "stage": "reasoning_end",
+                            "title": f"第 {current_turn} 轮推理",
+                            "content": "本轮结束",
+                            "status": "success",
+                        }, ensure_ascii=False),
+                    })
                     break
 
             except Exception as e:
@@ -581,34 +677,85 @@ class AgentOrchestrator:
         if not final_response_emitted:
             yield f"data: {json.dumps({'error': '多轮推理未产出最终回答，请缩小问题范围或检查工具返回'}, ensure_ascii=False)}\n\n"
 
+        # P0-1: 一次性批量 flush 所有 pending 消息
+        # 把整个 ReAct loop 内收集的 ~25 条消息压成 1 次往返
+        if _pending_messages:
+            try:
+                _flushed_ids = await self.memory.add_messages_bulk(
+                    user_id=user_id or "guest_user",
+                    session_id=session_id,
+                    msgs=_pending_messages,
+                )
+                logger.debug(
+                    f"会话 {session_id[:8]} P0-1 batch flush: "
+                    f"{len(_pending_messages)} msgs -> {len(_flushed_ids)} ids"
+                )
+            except Exception as _bulk_err:
+                # 批量失败时不阻塞 SSE 收尾,记录到 trace 便于排障
+                logger.error(f"P0-1 batch flush 失败: {_bulk_err}")
+
         # SSE 流结束标志
         yield "data: [DONE]\n\n"
 
         # 6. 异步归档：将会话摘要写入历史记忆 (ES)
-        asyncio.create_task(
-            self._archive_to_history(session_id, user_id, lf_trace=lf_trace)
+        # P0-5: 先创建 archive_span(在 with langfuse_trace 块退出之前),
+        # 然后通过 safe_create_task 启动后台 task,这样 worker 进程跑 archive
+        # 时 trace 父子关系不会断(避免子 span 变成孤儿)。
+        archive_span = langfuse_span(
+            lf_trace,
+            "agent.archive_async",
+            as_type="chain",
+            metadata={
+                "session.id": session_id[:8],
+                "user.id": str(user_id)[:32],
+            },
+        )
+        # P0-11: 强引用 task,add_done_callback 中 discard
+        # P0-9: 用 safe wrapper 防止 background task 异常静默丢失
+        self.safe_create_task(
+            self._archive_to_history(
+                session_id, user_id, lf_trace=lf_trace, archive_span=archive_span
+            ),
+            name=f"archive[{session_id[:8]}]",
+            track_in_archive=True,
         )
 
-    async def _archive_to_history(self, session_id: str, user_id: str, lf_trace=None):
+    async def _archive_to_history(
+        self,
+        session_id: str,
+        user_id: str,
+        lf_trace=None,
+        archive_span=None,
+    ):
         """
         会话结束后，异步将压缩摘要归档到历史记忆库。
 
         B-7 改造: 优先推 Kafka (memory.archive)，由独立 worker 消费；
         Kafka 未启用或发送失败时回落到直调 retriever，保持向下兼容。
+
+        P0-5: archive_span 由调用方提前在 langfuse_trace 上下文内创建并传入,
+        避免子 span 变成孤儿。
         """
         if not self.retriever:
+            if archive_span is not None:
+                try:
+                    archive_span.end()
+                except Exception:
+                    pass
             return
 
         try:
-            archive_span = langfuse_span(
-                lf_trace,
-                "agent.archive.session",
-                as_type="chain",
-                metadata={
-                    "session.id": session_id[:8],
-                    "user.id": str(user_id)[:32],
-                },
-            )
+            if archive_span is None:
+                # 兜底: 极端情况下调用方没传 span,在内部创建
+                archive_span = langfuse_span(
+                    lf_trace,
+                    "agent.archive.session",
+                    as_type="chain",
+                    metadata={
+                        "session.id": session_id[:8],
+                        "user.id": str(user_id)[:32],
+                    },
+                )
             try:
                 from backend.services.memory.database import db
 

@@ -214,28 +214,39 @@ class SessionCompactor:
         ]
 
         try:
-            # 临时解绑工具（压缩不需要工具调用）
+            # 临时解绑工具(压缩不需要工具调用)
             original_tools = self.llm.tools if hasattr(self.llm, 'tools') else []
-            self.llm.bind_tools([])
-            
+            # P0-10: 用 try/finally 包裹,确保 bind_tools 失败时也恢复 original_tools,
+            # 避免污染共享 LLM 实例(影响下一次正常对话)
+            try:
+                self.llm.bind_tools([])
+            except Exception as _bind_err:
+                logger.exception(f"bind_tools([]) 失败,继续压缩流程: {_bind_err}")
+
             summary_parts = []
-            async for chunk in self.llm.chat_stream(
-                messages=compress_messages, 
-                max_tokens=max_summary_tokens
-            ):
-                if chunk["type"] == "text":
-                    summary_parts.append(chunk["content"])
-            
-            # 恢复工具绑定
-            self.llm.bind_tools(original_tools)
-            
+            try:
+                async for chunk in self.llm.chat_stream(
+                    messages=compress_messages,
+                    max_tokens=max_summary_tokens
+                ):
+                    if chunk["type"] == "text":
+                        summary_parts.append(chunk["content"])
+            finally:
+                # 恢复工具绑定(无论成功失败都执行)
+                try:
+                    self.llm.bind_tools(original_tools)
+                except Exception as _restore_err:
+                    logger.exception(
+                        f"bind_tools(original_tools) 恢复失败,LLM 实例工具状态可能异常: {_restore_err}"
+                    )
+
             summary = "".join(summary_parts)
             logger.info(f"LLM 压缩完成: {count_tokens(conversation_text)} -> {count_tokens(summary)} tokens")
             return summary
 
         except Exception as e:
             logger.error(f"LLM 压缩失败: {str(e)}")
-            # 降级策略：简单截断
+            # 降级策略:简单截断
             return self._fallback_compress(messages, max_summary_tokens)
 
     def _fallback_compress(

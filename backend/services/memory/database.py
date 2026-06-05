@@ -24,45 +24,59 @@ class Database:
     """
     def __init__(self, db_url: str = None):
         self.db_url = db_url or settings.DATABASE_URL
-        # 创建异步引擎，内置连接池
-        # pool_pre_ping=False: 避免每次 checkout 多一次 round-trip
-        # pool_recycle=1800:   每半小时回收连接，防止 PG wal_sender_timeout 踢连接
+        # P0-6: 显式 asyncpg pool 参数,等价于 asyncpg.create_pool 的语义。
+        # SQLAlchemy 底层走 asyncpg 驱动,通过 connect_args 注入:
+        #   - timeout (10s):        建立连接超时
+        #   - command_timeout (30s): 单条 SQL 超时,防止坏查询拖死 pool
+        # pool_recycle 模拟 max_inactive_connection_lifetime
         self.engine = create_async_engine(
             self.db_url,
             # 连接池
             # 【核心调优参数】
-            # 1. pool_size: 连接池常驻连接数。
-            # 就像银行柜台，平时开 20 个窗口。即使没人办业务，这 20 个“专线”也连着，随取随用，省去了建立连接的 0.1s 耗时。
-            pool_size=20,
-            
+            # 1. pool_size: 连接池常驻连接数 (P0-6: 由 settings.POSTGRES_POOL_SIZE 控制)
+            pool_size=int(getattr(settings, "POSTGRES_POOL_SIZE", 20)),
+
             # 2. max_overflow: 允许临时增加的连接上限。
             # 当 20 个窗口都满了，由于业务爆发，允许临时再开 10 个窗口（总共 30 个）。
             # 任务处理完后，这额外的 10 个会自动关掉，只保留 20 个常驻。
             max_overflow=10,
-            
-            # 3. pool_pre_ping: 每次拿连接前是否先“喂”一声探测存活。
+
+            # 3. pool_pre_ping: 每次拿连接前是否先"喂"一声探测存活。
             # 这里设为 False 是为了极致性能。如果在网络极其不稳的环境建议设为 True，防止拿到死连接报错。
             pool_pre_ping=False,
-            
-            # 4. pool_recycle: 连接回收周期（秒）。
-            # 设置为 1800s (30分钟)。防止连接长时间不用被 PostgreSQL 服务器主动踢掉导致报错。
-            pool_recycle=1800,
-            
+
+            # 4. pool_recycle: 连接回收周期（秒）= P0-6 max_inactive_connection_lifetime
+            pool_recycle=300,
+
             # 5. echo: 是否打印每一条执行的原始 SQL 到控制台。
             # 开发环境调优时可以开 True，生产环境必须为 False，否则日志量会爆炸。
             echo=False,
+
+            # P0-6: asyncpg 底层参数。SQLAlchemy 透传给 asyncpg.create_pool
+            connect_args={
+                "timeout": 10,           # 建立连接超时 10s
+                "command_timeout": 30,   # 单条 SQL 超时 30s,防止坏查询拖死 pool
+            },
         )
         self.session_factory = async_sessionmaker(
             self.engine, expire_on_commit=False, class_=AsyncSession
         )
-        logger.info(f"PostgreSQL 异步引擎已就绪: {self.db_url.split('@')[-1]}")
+        logger.info(
+            f"PostgreSQL 异步引擎已就绪: {self.db_url.split('@')[-1]} "
+            f"(pool_size={getattr(settings, 'POSTGRES_POOL_SIZE', 20)})"
+        )
 
     async def execute(self, sql: str, params: dict = {}) -> None:
-        """执行写操作"""
+        """执行写操作。
+
+        P0-6: 修复双重 commit。
+        之前同时使用 ``async with session.begin():``(退出时自动 commit)
+        和显式 ``await session.commit()``,会触发第二次 commit 报错或被吞
+        但行为不一致。现统一只保留 ``async with session.begin():``。
+        """
         async with self.session_factory() as session:
             async with session.begin():
                 await session.execute(text(sql), params)
-            await session.commit()
 
     async def fetch_all(self, sql: str, params: dict = {}) -> List[Dict[str, Any]]:
         """查询多行"""
@@ -132,6 +146,10 @@ class Database:
             """CREATE INDEX IF NOT EXISTS idx_feedback_session ON message_feedback (session_id)""",
             """CREATE INDEX IF NOT EXISTS idx_feedback_user ON message_feedback (user_id)""",
             """CREATE INDEX IF NOT EXISTS idx_feedback_trace ON message_feedback (trace_id) WHERE trace_id IS NOT NULL""",
+            # P0-5: 复合索引,加速会话消息按时间倒序拉取 (get_messages ORDER BY id DESC)
+            """CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages (session_id, id DESC)""",
+            # P0-5: 加速 list_sessions (WHERE user_id=? ORDER BY updated_at DESC)
+            """CREATE INDEX IF NOT EXISTS idx_sessions_user_updated ON sessions (user_id, updated_at DESC)""",
         ]
         
         async with self.engine.begin() as conn:

@@ -41,6 +41,16 @@ const withUiKey = (msg) => {
   return { ...msg, _uiKey: nextMessageKey() }
 }
 
+// P0-9: 客户端消息 ID 生成 —— 使用 crypto.randomUUID() 避免并发冲突
+const generateClientId = () => {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `c_${crypto.randomUUID()}`
+    }
+  } catch (_) {}
+  return `c_${Date.now()}_${messageKeySeed++}_${Math.random().toString(36).slice(2, 10)}`
+}
+
 const loadTraceExpandedState = () => {
   try {
     const raw = localStorage.getItem(TRACE_UI_STORAGE_KEY)
@@ -281,13 +291,14 @@ export const useChatStore = defineStore('chat', {
     async loadSessionList(userId) {
       const uStore = useUserStore()
       const targetId = userId || uStore.currentUser?.id || 'guest_user'
-      // P1-3: 防重入 - 同一用户且不是被强制刷新时跳过
-      if (this.loadedForUser === targetId && this.sessionList.length >= 0) return
+      // P0-7 修复: 防重入判定修正 —— 空列表也会被强制刷新(避免 >= 0 永真)
+      // 仅当已为该用户加载过且列表非空时才跳过
+      if (this.loadedForUser === targetId && this.sessionList.length > 0) return
       try {
         const list = await listSessions(targetId)
         this.sessionList = list
         this.loadedForUser = targetId
-        // 如果有会话且未选中，默认选中第一个
+        // 如果有会话且未选中,默认选中第一个
         if (list.length > 0 && !this.currentSessionId) {
           await this.switchSession(list[0].id)
         } else if (list.length === 0) {
@@ -371,16 +382,31 @@ export const useChatStore = defineStore('chat', {
       const sessionId = this.currentSessionId
       const uStore = useUserStore()
 
-      this.sessions[sessionId].push(withUiKey({ role: 'user', content: prompt }))
+      // P0-9: 用 crypto.randomUUID() 生成的 client_id 作为占位 id,避免并发冲突
+      const tempId = generateClientId()
+      this.sessions[sessionId].push(withUiKey({
+        id: tempId,
+        client_id: tempId,
+        role: 'user',
+        content: prompt,
+      }))
       this.isLoading = true
       this.executionStatus = ''
       this.currentTraceId = ''
       this.currentRating = null
 
       let assistantIndex = -1
+      let assistantClientId = null
       const ensureAssistantPlaceholder = () => {
         if (assistantIndex === -1) {
-          this.sessions[sessionId].push(withUiKey({ role: 'assistant', content: '' }))
+          // P0-9: 占位 id 也用 UUID
+          assistantClientId = generateClientId()
+          this.sessions[sessionId].push(withUiKey({
+            id: assistantClientId,
+            client_id: assistantClientId,
+            role: 'assistant',
+            content: '',
+          }))
           assistantIndex = this.sessions[sessionId].length - 1
         }
       }
@@ -465,6 +491,20 @@ export const useChatStore = defineStore('chat', {
       }
       this.isLoading = false
       this.executionStatus = ''
+    },
+
+    /**
+     * P0-8: 清空当前会话的所有消息(切用户时调用)
+     */
+    clearMessages() {
+      const sessionId = this.currentSessionId
+      if (sessionId && Array.isArray(this.sessions[sessionId])) {
+        this.sessions[sessionId] = []
+      }
+      this.currentTraceId = ''
+      this.currentRating = null
+      this.executionStatus = ''
+      this.isLoading = false
     },
 
     async rateLastReply(rating, opts = {}) {

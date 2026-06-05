@@ -73,10 +73,14 @@ class KafkaArchiveProducer:
         session_id: str,
         summary_text: str,
         topic: str = "",
+        trace_id: Optional[str] = None,
     ) -> bool:
         """
         发送一条归档消息。
 
+        P0-3: payload 加 trace_id 字段,让 worker 能把 ES 索引与 Langfuse trace 关联。
+
+        :param trace_id: 关联的 Langfuse trace_id(可选,无则为空字符串)
         :return: True 已送入 Kafka；False 未启用或发送失败，调用方应 fallback
         """
         if not self._started or self._producer is None:
@@ -88,6 +92,8 @@ class KafkaArchiveProducer:
             "summary_text": summary_text,
             "topic": topic,
             "retry_count": 0,
+            # P0-3: 透传 trace_id,worker 写 ES / update trace 时使用
+            "trace_id": str(trace_id) if trace_id else "",
         }
 
         try:

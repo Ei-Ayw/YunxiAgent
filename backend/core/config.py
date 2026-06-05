@@ -41,6 +41,12 @@ class Settings(BaseSettings):
     # 安全配置
     CORS_ORIGINS: list[str] = ["*"]
 
+    # ======================== JWT 认证配置 (P0-2) ========================
+    # HS256 共享密钥(生产环境必须通过 SECRET_KEY 环境变量覆盖)
+    SECRET_KEY: str = "dev-please-change"
+    JWT_ALGORITHM: str = "HS256"
+    JWT_EXPIRE_MINUTES: int = 60
+
     # 联网搜索（智谱 Web Search API）
     ZHIPU_WEB_SEARCH_URL: str = "https://open.bigmodel.cn/api/paas/v4/web_search"
     ZHIPU_WEB_SEARCH_ENGINE: str = "search_std"
@@ -72,6 +78,21 @@ class Settings(BaseSettings):
     EMBEDDING_MODEL: str = "embedding-3"  # 智谱 Embedding 模型
     # 智谱 LLM HTTP 超时（秒），给 4096 tokens 流留余量
     ZHIPU_LLM_TIMEOUT_SEC: int = 60
+    # ========== P0-3 新增：LLM 分阶段超时 + 重试退避 ==========
+    ZHIPU_CONNECT_TIMEOUT_SEC: int = 5   # TCP connect 超时
+    ZHIPU_READ_TIMEOUT_SEC: int = 30     # 单次响应读超时
+    ZHIPU_LLM_MAX_RETRIES: int = 2      # LLM 重试次数(从 3 降为 2,避免 189s 等待)
+    ZHIPU_LLM_RETRY_BACKOFF: float = 1.5  # 指数退避基数(秒)
+
+    # ========== P0-2 新增：活跃会话分布式锁 ==========
+    ACTIVE_SESSION_LOCK_TTL_SEC: int = 1800  # 30 分钟自动过期,防泄漏
+
+    # ========== P0-6 新增:PostgreSQL 连接池 ==========
+    POSTGRES_POOL_SIZE: int = 20  # SQLAlchemy pool_size,与 max_overflow 共同决定并发上限
+
+    # ========== P0-5 新增:历史消息分页 ==========
+    SESSION_HISTORY_DEFAULT_LIMIT: int = 200  # chat_router 默认 limit
+    SESSION_HISTORY_MAX_LIMIT: int = 1000     # 防爆内存上限
 
     # Elasticsearch 配置
     ES_URL: str = "http://localhost:9200"

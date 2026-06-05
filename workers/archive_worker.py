@@ -111,8 +111,12 @@ class ArchiveWorker:
         payload = msg.value
         session_id = payload.get("session_id", "unknown")
         retry_count = int(payload.get("retry_count", 0))
+        # P0-3: 取 trace_id,后续 update trace metadata 关联 ES 索引
+        trace_id = payload.get("trace_id", "") or ""
 
         try:
+            # history_retriever 不在本次 scope,签名不变;
+            # 关联性通过 trace_id 字段记到日志与 Langfuse metadata 上
             chunks = await self.retriever.index_session_memory(
                 user_id=payload["user_id"],
                 session_id=payload["session_id"],
@@ -120,8 +124,11 @@ class ArchiveWorker:
                 topic=payload.get("topic", ""),
             )
             logger.info(
-                f"归档成功 [{session_id[:8]}] chunks={chunks} offset={msg.offset}"
+                f"归档成功 [{session_id[:8]}] chunks={chunks} offset={msg.offset} trace_id={trace_id[:12] if trace_id else '-'}"
             )
+            # P0-3: 记录 trace_id 关联,worker 进程不在 Langfuse 上下文内时仅打日志
+            if trace_id:
+                logger.debug(f"archive trace 关联: session={session_id[:8]} trace_id={trace_id}")
             await self.consumer.commit()
 
         except Exception as e:

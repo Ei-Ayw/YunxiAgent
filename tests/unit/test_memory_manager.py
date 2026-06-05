@@ -8,12 +8,13 @@ async def test_create_session():
          patch("backend.services.memory.memory_manager.session_cache") as mock_cache:
         mock_db.execute = AsyncMock()
         mock_cache.set_messages = AsyncMock()
-        
+
         manager = MemoryManager()
         session_id = await manager.create_session(user_id="test_user", title="Test Session")
-        
+
         assert session_id is not None
-        mock_db.execute.assert_called_once()
+        # P0-1 安全修复: 先确保 user 行存在(users upsert) + 创建 session
+        assert mock_db.execute.await_count == 2
         mock_cache.set_messages.assert_called_once()
 
 @pytest.mark.asyncio

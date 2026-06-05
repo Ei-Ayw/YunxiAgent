@@ -11,7 +11,21 @@ v2.0 新增:
 - SessionCompactor (会话压缩器)
 - HistoryRetriever (历史记忆检索器)
 - ContextAssembler (上下文组装器)
+
+P0-2 改造: 引入 JWT 鉴权,新增 get_current_user 依赖。
+P0-6 改造: 删除所有 X-User-Id / ?user_id= 解析路径,只走 Authorization: Bearer。
+P0-7 改造: user_id 必须匹配 ^[a-zA-Z0-9_-]{1,64}$。
 """
+import hmac
+import hashlib
+import base64
+import json
+import re
+import time
+from typing import Optional
+
+from fastapi import Header, HTTPException, status
+
 from backend.core.config import settings
 from backend.core.logger import logger
 from backend.services.memory.memory_manager import MemoryManager
@@ -23,6 +37,129 @@ from backend.services.embedding_service import EmbeddingService
 from backend.services.llm_provider.zhipu_provider import ZhipuLLMProvider
 from backend.services.agent_orchestrator import AgentOrchestrator
 from backend.services.tool_manager import discover_tools, registry
+
+
+# ---------------------------------------------------------------------------
+# P0-7: user_id 字符集白名单(防止路径注入/越权)
+# ---------------------------------------------------------------------------
+_USER_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+
+def validate_user_id(user_id: str) -> str:
+    """校验 user_id 字符集,失败抛 400。"""
+    if not user_id or not _USER_ID_RE.match(user_id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="user_id 非法:仅允许字母数字 _ - 且长度 1-64",
+        )
+    return user_id
+
+
+# ---------------------------------------------------------------------------
+# P0-2: HS256 JWT 实现(纯 stdlib,避免引入第三方库)
+# ---------------------------------------------------------------------------
+def _b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(text: str) -> bytes:
+    pad = "=" * (-len(text) % 4)
+    return base64.urlsafe_b64decode(text + pad)
+
+
+def encode_jwt(user_id: str, expire_minutes: Optional[int] = None) -> str:
+    """签发 HS256 JWT。"""
+    header = {"alg": settings.JWT_ALGORITHM, "typ": "JWT"}
+    now = int(time.time())
+    exp = now + (expire_minutes or settings.JWT_EXPIRE_MINUTES) * 60
+    payload = {"sub": user_id, "iat": now, "exp": exp}
+    segments = [
+        _b64url_encode(json.dumps(header, separators=(",", ":")).encode()),
+        _b64url_encode(json.dumps(payload, separators=(",", ":")).encode()),
+    ]
+    signing_input = ".".join(segments).encode("ascii")
+    sig = hmac.new(
+        settings.SECRET_KEY.encode("utf-8"),
+        signing_input,
+        hashlib.sha256,
+    ).digest()
+    segments.append(_b64url_encode(sig))
+    return ".".join(segments)
+
+
+def decode_jwt(token: str) -> dict:
+    """校验并解析 JWT;失败抛 HTTPException(401)。"""
+    try:
+        parts = token.split(".")
+        if len(parts) != 3:
+            raise ValueError("malformed token")
+        signing_input = (".".join(parts[:2])).encode("ascii")
+        sig_provided = _b64url_decode(parts[2])
+        sig_expected = hmac.new(
+            settings.SECRET_KEY.encode("utf-8"),
+            signing_input,
+            hashlib.sha256,
+        ).digest()
+        if not hmac.compare_digest(sig_provided, sig_expected):
+            raise ValueError("signature mismatch")
+        payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+        if "exp" in payload and int(payload["exp"]) < int(time.time()):
+            raise ValueError("token expired")
+        return payload
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="invalid or expired token",
+        ) from exc
+
+
+# ---------------------------------------------------------------------------
+# P0-2: 鉴权依赖 —— 只走 Authorization: Bearer <token>
+# P0-6: 彻底禁用 X-User-Id / ?user_id= 解析
+# ---------------------------------------------------------------------------
+class CurrentUser:
+    """注入到路由函数的当前用户上下文。"""
+
+    __slots__ = ("id", "raw_claims")
+
+    def __init__(self, user_id: str, claims: Optional[dict] = None):
+        self.id = user_id
+        self.raw_claims = claims or {}
+
+    def __repr__(self) -> str:
+        return f"CurrentUser(id={self.id!r})"
+
+
+def get_current_user(authorization: Optional[str] = Header(default=None)) -> CurrentUser:
+    """
+    P0-2 鉴权依赖:解析 Authorization: Bearer <jwt>。
+    P0-6:不再回退到 X-User-Id / ?user_id= 等任何头/查询。
+    P0-7:user_id 字符集白名单校验。
+    """
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="missing or malformed Authorization header",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    token = authorization.split(" ", 1)[1].strip()
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="empty bearer token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    payload = decode_jwt(token)
+    user_id = payload.get("sub")
+    if not user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="token missing subject (sub)",
+        )
+    validate_user_id(user_id)
+    return CurrentUser(user_id=user_id, claims=payload)
 
 # ---------------------------------------------------------------------------
 # 全局单例对象 (初始为 None，由 main.py 的 lifespan 钩子函数统一初始化)

@@ -8,20 +8,19 @@
 - Lua 脚本在单次 RTT 内完成 "清理过期 + 计数 + 写入 + 续期" 四步原子操作
 - 相比固定窗口，无边界突刺问题
 
-降级策略 (Fail-open):
-- Redis 不可用时放行请求 + 打 warning 日志
-- 保证限流组件故障不拖垮主链路
+降级策略 (P0-4 Fail-closed):
+- Redis 不可用时 -> 抛 RateLimiterUnavailable,中间件返回 503。
+- 不再回退到本地内存(因为单机内存限流在多副本下形同虚设,会被攻击者逐副本打爆)。
+- 计数器 metrics["rate_limiter_fail_closed"] 用于监控告警。
 
 B-11b 改造: Redis 客户端经 redis_factory 统一创建，支持 standalone / cluster 双模式。
 Cluster 模式下 script_load 会由客户端自动广播到所有 master 节点。
 """
 import time
-from collections import deque
 from typing import Optional, Tuple, Dict
 
 import redis.asyncio as redis
 
-from backend.core.config import settings
 from backend.core.logger import logger
 from backend.services.redis_factory import create_redis_client, RedisLike
 
@@ -52,20 +51,24 @@ end
 """
 
 
+class RateLimiterUnavailable(Exception):
+    """P0-4: 限流器在 Redis 不可用时抛出,中间件应返回 503。"""
+
+
 class RateLimiter:
     """
-    Redis 滑动窗口限流器 + 内存回退机制。
-    
-    设计理念 (B-8, B-11):
-    1. 默认使用 Redis (Lua 脚本) 实现全局精准限流。
-    2. 如果 Redis 故障，自动回退到本地内存限流 (Fail-over to Local)。
+    Redis 滑动窗口限流器 (P0-4 改造: fail-closed)。
     """
 
     def __init__(self):
         self._redis: Optional[RedisLike] = None
         self._script_sha: Optional[str] = None
-        # 本地回退存储：{identifier: deque([timestamp1, timestamp2, ...])}
-        self._local_storage: Dict[str, deque] = {}
+        # P0-4: 监控指标(fail-closed 计数)
+        self.metrics: Dict[str, int] = {
+            "rate_limiter_fail_closed": 0,
+            "rate_limiter_allowed": 0,
+            "rate_limiter_rejected": 0,
+        }
 
     async def _client(self) -> RedisLike:
         if self._redis is None:
@@ -78,33 +81,14 @@ class RateLimiter:
             self._script_sha = await client.script_load(_SLIDING_WINDOW_LUA)
         return self._script_sha
 
-    async def _check_local(self, identifier: str, limit: int, window_sec: int) -> Tuple[bool, int]:
-        """
-        内存回退限流逻辑：使用 collections.deque 实现滑动窗口。
-        注意：此模式下多台服务器之间的限流不共享。
-        """
-        now = time.time()
-        if identifier not in self._local_storage:
-            self._local_storage[identifier] = deque()
-        
-        window = self._local_storage[identifier]
-        
-        # 1. 清理窗口外的时间戳
-        while window and now - window[0] > window_sec:
-            window.popleft()
-        
-        # 2. 检查是否超限
-        if len(window) < limit:
-            window.append(now)
-            return True, limit - len(window)
-        else:
-            return False, 0
-
     async def check(
         self, identifier: str, limit: int, window_sec: int
     ) -> Tuple[bool, int]:
         """
         检查指定标识是否允许通过限流。
+
+        P0-4 改造:Redis 不可用或未知异常时 -> 抛 RateLimiterUnavailable(fail-closed),
+        不再返回 True(fail-open)。
         """
         try:
             client = await self._client()
@@ -121,22 +105,34 @@ class RateLimiter:
             )
             allowed = bool(int(result[0]))
             remaining = int(result[1])
+            if allowed:
+                self.metrics["rate_limiter_allowed"] += 1
+            else:
+                self.metrics["rate_limiter_rejected"] += 1
             return allowed, remaining
 
-        except (redis.ConnectionError, redis.TimeoutError) as e:
-            logger.warning(f"限流器 Redis 不可用，切换至内存回退模式: {e}")
-            # Redis 挂了，切换到本地内存限流
-            return await self._check_local(identifier, limit, window_sec)
+        except (redis.ConnectionError, redis.TimeoutError, OSError) as e:
+            # P0-4: Redis 故障 -> fail-closed,不再回退到内存
+            self.metrics["rate_limiter_fail_closed"] += 1
+            logger.error(
+                f"[P0-4] 限流器 Redis 不可用,fail-closed: {e}",
+                exc_info=True,
+            )
+            raise RateLimiterUnavailable(f"rate limiter backend unavailable: {e}") from e
         except Exception as e:
-            logger.error(f"限流器未知异常，fail-open: {e}", exc_info=True)
-            return True, -1
+            # P0-4: 未知异常同样 fail-closed,记录到 metrics
+            self.metrics["rate_limiter_fail_closed"] += 1
+            logger.error(
+                f"[P0-4] 限流器未知异常,fail-closed: {e}",
+                exc_info=True,
+            )
+            raise RateLimiterUnavailable(f"rate limiter error: {e}") from e
 
     async def close(self):
         if self._redis:
             await self._redis.close()
             self._redis = None
             self._script_sha = None
-        self._local_storage.clear()
 
 
 # 全局单例

@@ -40,7 +40,8 @@ class MemoryManager:
     def trigger_background_tasks(self, session_id: str):
         asyncio.create_task(self._async_sync_to_json(session_id))
 
-    async def create_session(self, user_id: str = "guest_user", title: str = "新会话") -> str:
+    async def create_session(self, user_id: str, title: str = "新会话") -> str:
+        assert user_id and user_id != "guest_user", "user_id must be real, not guest"
         session_id = str(uuid.uuid4())
         await db.execute(
             "INSERT INTO users (id, username) VALUES (:id, :username) ON CONFLICT (id) DO NOTHING",
@@ -103,17 +104,34 @@ class MemoryManager:
             {"title": title, "sid": session_id}
         )
 
-    async def get_messages(self, session_id: str) -> List[Dict[str, Any]]:
+    async def get_messages(
+        self,
+        session_id: str,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """
+        [异步] 取会话消息。
+        - limit/offset: P0-5 防爆内存,允许前端分页拉取
+        - 缓存命中时直接返回并切片(缓存本身是会话全量)
+        """
         messages = await session_cache.get_messages(session_id)
         if messages is not None:
+            # 缓存命中:按 limit/offset 切片
+            if offset:
+                messages = messages[offset:]
+            if limit and len(messages) > limit:
+                messages = messages[:limit]
             return messages
-        
+
         logger.info(f"会话 {session_id[:8]} 缓存未命中，回源加载...")
+        # P0-5: SQL 层分页,大表加索引后扫表代价可接受
         rows = await db.fetch_all(
-            "SELECT role, content, tool_calls, tool_call_id, name, created_at FROM messages WHERE session_id = :sid ORDER BY id ASC",
-            {"sid": session_id}
+            "SELECT role, content, tool_calls, tool_call_id, name, created_at FROM messages "
+            "WHERE session_id = :sid ORDER BY id ASC LIMIT :lim OFFSET :off",
+            {"sid": session_id, "lim": int(limit), "off": int(offset)}
         )
-        
+
         messages = []
         for row in rows:
             msg = {"role": row["role"], "content": row["content"]}
@@ -123,27 +141,56 @@ class MemoryManager:
             if row["tool_call_id"]: msg["tool_call_id"] = row["tool_call_id"]
             if row["name"]: msg["name"] = row["name"]
             messages.append(msg)
-            
-        await session_cache.set_messages(session_id, messages)
+
+        # 缓存全量,避免后续分页被切片污染
+        # 只在首次拉全量(offset=0 且 limit 足够大)时回写缓存,避免覆盖更全的全量
+        if offset == 0 and limit >= 100:
+            try:
+                await session_cache.set_messages(session_id, messages)
+            except Exception:
+                pass
         return messages
 
     async def add_message(
         self,
+        user_id: str,
         session_id: str,
         role: str,
         content: Optional[str],
         tool_calls: Optional[List[Dict[str, Any]]] = None
     ) -> None:
+        """
+        公开消息写入入口(P0-1)。
+        - user_id 必填且必须为真实用户(非 'guest_user')
+        - 内部委托给 add_message_for_user 走 owner-check 路径
+        """
+        # P0-1: 强制 user_id 必填且真实
+        assert user_id and user_id != "guest_user", "user_id must be real, not guest"
+        await self.add_message_for_user(user_id, session_id, role, content, tool_calls)
+
+    async def add_message_for_user(
+        self,
+        user_id: str,
+        session_id: str,
+        role: str,
+        content: Optional[str],
+        tool_calls: Optional[List[Dict[str, Any]]] = None
+    ) -> None:
+        """
+        [owner-check 路径] 写消息 + 自动回填 session 归属 user_id。
+        调用方需自行保证 user_id 已经被鉴权。
+        """
+        assert user_id and user_id != "guest_user", "user_id must be real, not guest"
         message = {"role": role, "content": content}
         if tool_calls:
             message["tool_calls"] = tool_calls
 
         tc_json = json.dumps(tool_calls) if tool_calls else None
         try:
-            # 容错：如果前端传来了缓存的旧 session_id，保证其在 sessions 表中存在
+            # 容错 + 关键修复:把 session 绑定到真实 user_id,不再写死 'guest_user'
             await db.execute(
-                "INSERT INTO sessions (id, user_id, title) VALUES (:sid, 'guest_user', '恢复的会话') ON CONFLICT (id) DO NOTHING",
-                {"sid": session_id}
+                "INSERT INTO sessions (id, user_id, title) VALUES (:sid, :uid, '恢复的会话') ON CONFLICT (id) DO NOTHING",
+                {"sid": session_id, "uid": user_id}
             )
             await db.execute(
                 "INSERT INTO messages (session_id, role, content, tool_calls) VALUES (:sid, :role, :content, :tc)",
@@ -165,16 +212,18 @@ class MemoryManager:
 
     async def add_message_with_tool_result(
         self,
+        user_id: str,
         session_id: str,
         tool_call_id: str,
         name: str,
         content: str
     ) -> None:
+        assert user_id and user_id != "guest_user", "user_id must be real, not guest"
         message = {"role": "tool", "content": content, "tool_call_id": tool_call_id, "name": name}
         try:
             await db.execute(
-                "INSERT INTO sessions (id, user_id, title) VALUES (:sid, 'guest_user', '恢复的会话') ON CONFLICT (id) DO NOTHING",
-                {"sid": session_id}
+                "INSERT INTO sessions (id, user_id, title) VALUES (:sid, :uid, '恢复的会话') ON CONFLICT (id) DO NOTHING",
+                {"sid": session_id, "uid": user_id}
             )
             await db.execute(
                 "INSERT INTO messages (session_id, role, content, tool_call_id, name) VALUES (:sid, :role, :content, :tcid, :name)",
@@ -196,6 +245,7 @@ class MemoryManager:
 
     async def add_trace_event(
         self,
+        user_id: str,
         session_id: str,
         round_num: int,
         stage: str,
@@ -203,6 +253,7 @@ class MemoryManager:
         content: str,
         status: str = "",
     ) -> None:
+        assert user_id and user_id != "guest_user", "user_id must be real, not guest"
         payload = {
             "round": round_num,
             "stage": stage,
@@ -218,8 +269,8 @@ class MemoryManager:
         }
         try:
             await db.execute(
-                "INSERT INTO sessions (id, user_id, title) VALUES (:sid, 'guest_user', '恢复的会话') ON CONFLICT (id) DO NOTHING",
-                {"sid": session_id}
+                "INSERT INTO sessions (id, user_id, title) VALUES (:sid, :uid, '恢复的会话') ON CONFLICT (id) DO NOTHING",
+                {"sid": session_id, "uid": user_id}
             )
             await db.execute(
                 "INSERT INTO messages (session_id, role, content, tool_call_id, name) VALUES (:sid, :role, :content, :tcid, :name)",
@@ -239,9 +290,10 @@ class MemoryManager:
         except Exception as e:
             logger.error(f"Trace 事件持久化失败: {e}")
 
-    async def list_sessions(self, user_id: str = "guest_user") -> List[Dict[str, Any]]:
+    async def list_sessions(self, user_id: str) -> List[Dict[str, Any]]:
+        assert user_id and user_id != "guest_user", "user_id must be real, not guest"
         rows = await db.fetch_all(
-            "SELECT * FROM sessions WHERE user_id = :uid ORDER BY updated_at DESC", 
+            "SELECT * FROM sessions WHERE user_id = :uid ORDER BY updated_at DESC",
             {"uid": user_id}
         )
         return rows
@@ -288,9 +340,102 @@ class MemoryManager:
         )
         return row["cnt"] if row else 0
 
-    async def get_session_user_id(self, session_id: str) -> str:
+    async def get_session_user_id(self, session_id: str) -> Optional[str]:
         row = await db.fetch_one(
-            "SELECT user_id FROM sessions WHERE id = :sid", 
+            "SELECT user_id FROM sessions WHERE id = :sid",
             {"sid": session_id}
         )
-        return row["user_id"] if row else "guest_user"
+        return row["user_id"] if row else None
+
+    # =========================================================
+    # P0-1 批量写入:把 ReAct loop 内 N 次单 INSERT 合并成一次
+    # =========================================================
+    async def add_messages_bulk(
+        self,
+        user_id: str,
+        session_id: str,
+        msgs: List[Dict[str, Any]],
+    ) -> List[int]:
+        """
+        [异步] 批量插入 messages (P0-1 性能核心)。
+        msgs 每条 dict 至少含 role/content;可选 tool_calls/tool_call_id/name。
+        - 一次 INSERT INTO messages (...) VALUES (...), (...), ...
+        - 返回每条的 id (用 RETURNING id),便于后续 span 关联
+        - 保证 session 行存在 (ON CONFLICT DO NOTHING)
+        - 写完更新 sessions.updated_at (一次)
+        """
+        if not msgs:
+            return []
+
+        # 1. 规范化字段
+        rows: List[Dict[str, Any]] = []
+        for m in msgs:
+            tc = m.get("tool_calls")
+            rows.append({
+                "sid": session_id,
+                "role": m.get("role", "assistant"),
+                "content": m.get("content"),
+                "tc": json.dumps(tc) if tc else None,
+                "tcid": m.get("tool_call_id"),
+                "name": m.get("name"),
+            })
+
+        try:
+            # 2. 保证 session 行存在 (用真实 user_id,与现有路径一致)
+            assert user_id and user_id != "guest_user", "user_id must be real, not guest"
+            uid = user_id
+            await db.execute(
+                "INSERT INTO sessions (id, user_id, title) "
+                "VALUES (:sid, :uid, '恢复的会话') "
+                "ON CONFLICT (id) DO NOTHING",
+                {"sid": session_id, "uid": uid},
+            )
+
+            # 3. 一次 INSERT ... VALUES (...), (...), ... RETURNING id
+            if len(rows) == 1:
+                # 单条走简单路径
+                r = rows[0]
+                inserted = await db.fetch_all(
+                    "INSERT INTO messages (session_id, role, content, tool_calls, tool_call_id, name) "
+                    "VALUES (:sid, :role, :content, :tc, :tcid, :name) RETURNING id",
+                    r,
+                )
+            else:
+                # 多条 VALUES (...), (...) 一次往返
+                values_sql = ",".join(
+                    f"(:sid{i}, :role{i}, :content{i}, :tc{i}, :tcid{i}, :name{i})"
+                    for i in range(len(rows))
+                )
+                params: Dict[str, Any] = {}
+                for i, r in enumerate(rows):
+                    params[f"sid{i}"] = r["sid"]
+                    params[f"role{i}"] = r["role"]
+                    params[f"content{i}"] = r["content"]
+                    params[f"tc{i}"] = r["tc"]
+                    params[f"tcid{i}"] = r["tcid"]
+                    params[f"name{i}"] = r["name"]
+                inserted = await db.fetch_all(
+                    f"INSERT INTO messages (session_id, role, content, tool_calls, tool_call_id, name) "
+                    f"VALUES {values_sql} RETURNING id",
+                    params,
+                )
+            ids = [int(row["id"]) for row in inserted]
+
+            # 4. 更新 sessions.updated_at (一次)
+            await db.execute(
+                "UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = :sid",
+                {"sid": session_id},
+            )
+
+            # 5. 追加到缓存(若存在)
+            cached_messages = await session_cache.get_messages(session_id)
+            if cached_messages is not None:
+                cached_messages.extend(msgs)
+                await session_cache.set_messages(session_id, cached_messages)
+
+            self.trigger_background_tasks(session_id)
+            logger.debug(f"add_messages_bulk 写入 {len(msgs)} 条, ids={ids}")
+            return ids
+        except Exception as e:
+            logger.error(f"add_messages_bulk 批量写入失败 ({len(msgs)} 条): {e}")
+            return []

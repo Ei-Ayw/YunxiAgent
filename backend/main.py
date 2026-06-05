@@ -26,6 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from backend.api.v1.chat_router import router as chat_router
 from backend.api.v1.user_router import router as user_router
 from backend.api.v1.skill_router import router as skill_router
+from backend.api.v1.auth_router import router as auth_router
 from backend.core.logger import logger
 from backend.core.config import settings
 
@@ -168,11 +169,18 @@ def create_app() -> FastAPI:
         tags=["对话与 Agent 流"],
     )
 
+    # P0-2: 注册认证路由
+    application.include_router(
+        auth_router,
+        prefix="/api/v1/auth",
+        tags=["auth"],
+    )
+
     @application.get("/", tags=["健康检查"])
     async def health_check():
         """
         服务健康检查接口，用于验证后端是否正常运行。
-        增加 db / redis ping,失败时返回 503 + 详细信息。
+        P0-5:依赖错误详情进 logger.exception,响应体只返 db:"error"。
         """
         checks: dict = {}
         overall_ok = True
@@ -181,8 +189,9 @@ def create_app() -> FastAPI:
         try:
             await db.fetch_one("SELECT 1 AS ok")
             checks["db"] = "ok"
-        except Exception as e:
-            checks["db"] = f"error: {e}"
+        except Exception:
+            logger.exception("health_check: DB ping 失败")
+            checks["db"] = "error"
             overall_ok = False
 
         # Redis ping
@@ -190,8 +199,9 @@ def create_app() -> FastAPI:
             redis_client = await session_cache.get_client()
             await redis_client.ping()
             checks["redis"] = "ok"
-        except Exception as e:
-            checks["redis"] = f"error: {e}"
+        except Exception:
+            logger.exception("health_check: Redis ping 失败")
+            checks["redis"] = "error"
             overall_ok = False
 
         payload = {

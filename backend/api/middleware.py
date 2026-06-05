@@ -9,11 +9,14 @@ anyio BackgroundTask 穿透延迟（Starlette 作者本人承认的 slow path）
 风格（`async def __call__(scope, receive, send)`），每层开销 <2ms。
 
 包含：
-- RequestIdMiddleware:      注入 X-Request-Id + contextvars，打通全链路 trace
+- RequestIdMiddleware:      注入 X-Request-Id + contextvars，打通全链路 trace；P0-8 新增 PII 脱敏
 - GlobalExceptionMiddleware:  未捕获异常统一包装为 500 JSON
 - CircuitBreakerMiddleware:   滑动窗口熔断，bypass /health；支持 SSE 错误帧检测
-- RateLimitMiddleware:        Redis 滑动窗口限流（B-8），SSE 走 SSE 帧
+- RateLimitMiddleware:        Redis 滑动窗口限流（B-8），SSE 走 SSE 帧；P0-4 改为 fail-closed
 - IdempotencyMiddleware:      Idempotency-Key 请求去重（B-9）
+
+P0-6 改造: 全部中间件不再使用 X-User-Id 头；身份由 get_current_user 依赖注入。
+P0-8 改造: RequestIdMiddleware 对请求/响应体做 PII mask,敏感字段(authorization/password/token/api_key)替换为 <REDACTED>。
 """
 import json
 import time
@@ -24,6 +27,69 @@ from typing import Awaitable, Callable, Tuple
 from starlette.datastructures import State
 
 from backend.core.logger import logger
+
+
+# ---------------------------------------------------------------------------
+# P0-8: 敏感字段(用于请求/响应日志脱敏)
+# ---------------------------------------------------------------------------
+_SENSITIVE_FIELDS = {
+    "authorization",
+    "password",
+    "passwd",
+    "pwd",
+    "token",
+    "access_token",
+    "refresh_token",
+    "api_key",
+    "apikey",
+    "secret",
+    "secret_key",
+    "session_id",
+}
+_REDACTED = "<REDACTED>"
+
+
+def _mask_sensitive(value):
+    """递归对 dict / list 中的敏感字段做替换。"""
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if isinstance(k, str) and k.lower() in _SENSITIVE_FIELDS:
+                out[k] = _REDACTED
+            else:
+                out[k] = _mask_sensitive(v)
+        return out
+    if isinstance(value, list):
+        return [_mask_sensitive(v) for v in value]
+    return value
+
+
+def _try_parse_json(text: str):
+    """尝试解析 JSON 字符串,失败返回 None。"""
+    try:
+        return json.loads(text)
+    except Exception:
+        return None
+
+
+def _try_mask_text(text: str) -> str:
+    """对纯文本做 PII + 敏感字段 mask。"""
+    if not text:
+        return text
+    # 1) 尝试 JSON 解析 -> 走结构化脱敏
+    parsed = _try_parse_json(text)
+    if parsed is not None:
+        masked = _mask_sensitive(parsed)
+        try:
+            return json.dumps(masked, ensure_ascii=False, default=str)
+        except Exception:
+            return text
+    # 2) 非 JSON 文本: 用 langfuse 的 _mask_pii 兜底(已含身份证/手机/邮箱/银行卡/IP)
+    try:
+        from backend.core.langfuse import _mask_pii
+        return _mask_pii(text)
+    except Exception:
+        return text
 
 
 # ---------------------------------------------------------------------------
@@ -120,6 +186,22 @@ class RequestIdMiddleware:
         # 记录请求进入的精确时间点
         started_at = time.perf_counter()
 
+        # P0-8: 缓存请求体(用于日志脱敏打印),只在需要时启动
+        body_chunks: list[bytes] = []
+        body_size = 0
+        max_capture = 64 * 1024  # 64KB 封顶,避免大文件上传撑爆内存
+
+        async def receive_wrapper():
+            """在 receive 上套一层,把 body 缓存起来供后续脱敏打印"""
+            nonlocal body_size
+            message = await receive()
+            if message.get("type") == "http.request":
+                chunk = message.get("body", b"") or b""
+                if body_size < max_capture:
+                    body_chunks.append(chunk)
+                body_size += len(chunk)
+            return message
+
         # 定义一个拦截器函数，用来修改发回给用户的响应
         async def send_wrapper(message: dict):
             # 当程序准备开始发送 HTTP 响应头时
@@ -132,13 +214,32 @@ class RequestIdMiddleware:
                 # 塞入耗时统计 Header
                 headers.append((b"x-process-time-ms", str(elapsed_ms).encode()))
                 message["headers"] = headers
+            # P0-8: 响应体也走一遍 mask(主要防响应里回显 token/password)
+            elif message["type"] == "http.response.body":
+                body = message.get("body", b"") or b""
+                if body:
+                    try:
+                        masked = _try_mask_text(body.decode("utf-8", errors="ignore"))
+                        if isinstance(masked, str):
+                            message["body"] = masked.encode("utf-8")
+                    except Exception:
+                        pass
             # 调用原生的发送函数
             await send(message)
 
         try:
             # 将请求传给下一层，并带上我们的“拦截器”
-            await self.app(scope, receive, send_wrapper)
+            await self.app(scope, receive_wrapper, send_wrapper)
         finally:
+            # P0-8: 请求结束后,异步打印脱敏后的请求体到日志(失败不影响主流程)
+            try:
+                if body_chunks:
+                    raw = b"".join(body_chunks).decode("utf-8", errors="ignore")
+                    if raw:
+                        masked = _try_mask_text(raw)
+                        logger.info(f"[{req_id}] masked request body: {masked[:2048]}")
+            except Exception:
+                pass
             # 请求处理完后，必须清理 ContextVar 防止内存泄露或 ID 污染
             request_id_ctx.reset(token)
 
@@ -177,16 +278,25 @@ class GlobalExceptionMiddleware:
             req_id = _get_request_id(scope)
             # 记录详细的堆栈日志
             logger.error(f"[{req_id}] 全局异常拦截: {exc}", exc_info=True)
-            
+
             # 如果响应已经开始了（比如 SSE 吐字吐了一半），我们无法再改写 HTTP 状态码
             if response_started:
                 return
-            
+
+            # P0-4: 尝试从 Langfuse 拿当前 trace_id,挂到错误响应上,便于前端排障
+            trace_id = None
+            try:
+                from backend.core.langfuse import get_current_trace_id
+                trace_id = get_current_trace_id()
+            except Exception:
+                trace_id = None
+
             # 构建标准的错误 JSON
             body = json.dumps(
                 {
                     "status": "error",
                     "request_id": req_id,
+                    "trace_id": trace_id,
                     "message": "Internal Server Error",
                 }
             ).encode()
@@ -217,7 +327,7 @@ class CircuitBreakerMiddleware:
     """
 
     # 这些路径不参与熔断（比如健康检查）
-    BYPASS_PREFIXES = ("/health", "/docs", "/openapi.json", "/redoc")
+    BYPASS_PREFIXES = ("/health", "/docs", "/openapi.json", "/redoc", "/api/v1/auth")
     BYPASS_EXACT = ("/",)
 
     def __init__(
@@ -383,10 +493,21 @@ class RateLimitMiddleware:
         return any(path.startswith(p) for p in self.protected_prefixes)
 
     def _identifier(self, scope: dict) -> str:
-        """确定限流的身份：优先用 X-User-Id 头部，没有则用 IP"""
-        user_id = _get_header(scope, b"x-user-id")
-        if user_id:
-            return f"uid:{user_id}"
+        """确定限流的身份:只走 Authorization Bearer 解析出的 user_id(JWT sub);无 token 时退回 IP。"""
+        # P0-6: 不再读取 X-User-Id 头;改为从 Authorization: Bearer <jwt> 解析
+        auth = _get_header(scope, b"authorization")
+        if auth and auth.lower().startswith("bearer "):
+            token = auth.split(" ", 1)[1].strip()
+            try:
+                # 局部导入避免循环
+                from backend.api.dependencies import decode_jwt
+                payload = decode_jwt(token)
+                sub = payload.get("sub")
+                if sub:
+                    return f"uid:{sub}"
+            except Exception:
+                # token 无效时降级到 IP 限流(由上游依赖负责返回 401)
+                pass
         client = scope.get("client")
         ip = client[0] if client else "unknown"
         return f"ip:{ip}"
@@ -403,13 +524,57 @@ class RateLimitMiddleware:
             return
 
         # 延迟导入限流器单例，避免循环引用
-        from backend.api.rate_limiter import rate_limiter
+        from backend.api.rate_limiter import rate_limiter, RateLimiterUnavailable
 
         identifier = self._identifier(scope)
-        # 去 Redis 里查一下：这哥们儿这一分钟内还剩多少次数？
-        allowed, remaining = await rate_limiter.check(
-            identifier, self.limit, self.window_sec
-        )
+        # P0-4: 限流器 Redis 不可用时 -> fail-closed,返回 503
+        try:
+            allowed, remaining = await rate_limiter.check(
+                identifier, self.limit, self.window_sec
+            )
+        except RateLimiterUnavailable as e:
+            req_id = _get_request_id(scope)
+            logger.error(
+                f"[{req_id}] [P0-4] 限流器不可用,直接 503: {identifier} - {e}"
+            )
+            is_sse = _is_sse_request(scope)
+            if is_sse:
+                sse_body = (
+                    b"data: {\"error\": \"rate_limiter_unavailable\"}\n\n"
+                    b"data: [DONE]\n\n"
+                )
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 503,
+                        "headers": [
+                            (b"content-type", b"text/event-stream"),
+                            (b"cache-control", b"no-cache"),
+                            (b"x-yunxi-stream-status", b"error"),
+                        ],
+                    }
+                )
+                await send({"type": "http.response.body", "body": sse_body})
+                return
+            body = json.dumps(
+                {
+                    "status": "error",
+                    "message": "Service Temporarily Unavailable",
+                    "error": "rate_limiter_unavailable",
+                }
+            ).encode()
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 503,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode()),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+            return
 
         # 如果次数用完了
         if not allowed:
@@ -516,11 +681,20 @@ class IdempotencyMiddleware:
             return
 
         # 构建唯一的缓存 Key
-        identity = _get_header(scope, b"x-user-id") or (
-            scope.get("client", ("unknown",))[0]
-            if scope.get("client")
-            else "unknown"
-        )
+        # P0-6: 不再读取 X-User-Id 头;改为从 Authorization: Bearer 解析 jwt.sub
+        identity = ""
+        auth = _get_header(scope, b"authorization")
+        if auth and auth.lower().startswith("bearer "):
+            token = auth.split(" ", 1)[1].strip()
+            try:
+                from backend.api.dependencies import decode_jwt
+                payload = decode_jwt(token)
+                identity = payload.get("sub", "")
+            except Exception:
+                identity = ""
+        if not identity:
+            client = scope.get("client")
+            identity = client[0] if client else "unknown"
         cache_key = (
             f"idempotency:{identity}:{method}:{scope.get('path', '')}:{client_key}"
         )

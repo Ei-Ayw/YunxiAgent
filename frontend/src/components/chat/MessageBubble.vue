@@ -2,9 +2,8 @@
 import { computed } from 'vue'
 import { useChatStore } from '../../stores/chatStore'
 import { buildLangfuseTraceUrl } from '../../api/agent'
-import prism from 'highlight.js'
+import { renderMarkdown } from '../../utils/markdown'
 import 'highlight.js/styles/github.css'
-import MarkdownIt from 'markdown-it'
 
 const props = defineProps({
   message: { type: Object, required: true },
@@ -13,20 +12,6 @@ const props = defineProps({
 })
 
 const chatStore = useChatStore()
-
-const md = new MarkdownIt({
-  html: true,
-  linkify: true,
-  typographer: true,
-  highlight: (str, lang) => {
-    if (lang && prism.getLanguage(lang)) {
-      try {
-        return prism.highlight(str, { language: lang }).value
-      } catch (__) {}
-    }
-    return ''
-  }
-})
 
 const isUser = computed(() => props.message.role === 'user')
 const isTrace = computed(() => props.message.role === 'trace')
@@ -57,7 +42,7 @@ const toggleTrace = () => {
 
 const renderedContent = computed(() => {
   if (!props.message.content) return ''
-  return md.render(props.message.content)
+  return renderMarkdown(props.message.content)
 })
 
 // === 反馈 + Langfuse 链接 ===

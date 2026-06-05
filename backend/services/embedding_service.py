@@ -119,13 +119,21 @@ class EmbeddingService:
             else:
                 to_fetch_l2.append((h, t))
 
-        # 3. 第二轮：批量查 L2 (Redis) —— 用 mget 一次性拿所有
+        # 3. 第二轮：批量查 L2 (Redis) —— 用 pipeline 顺序 GET (P0-4)
+        # 原实现走 mget 在 Cluster 模式会触发 CROSSSLOT 错误 (key 无 hash tag)。
+        # 改用 pipeline 顺序 GET,单连接单次 round-trip,无 CROSSSLOT 风险。
         if to_fetch_l2:
             try:
                 client = await global_cache.get_client()
+                if client is None:
+                    # Redis 不可用,直接走单条 get (会再次失败降级)
+                    raise RuntimeError("redis client unavailable")
                 # key 格式与 cache_service._get_key_by_hash("emb", h) 保持一致
                 keys = [f"cache:emb:{h}" for h, _ in to_fetch_l2]
-                vals = await client.mget(*keys)
+                async with client.pipeline(transaction=False) as pipe:
+                    for k in keys:
+                        await pipe.get(k)
+                    vals = await pipe.execute()
                 still_missing: List[Tuple[str, str]] = []
                 for (h, _t), raw in zip(to_fetch_l2, vals):
                     if raw:
@@ -140,7 +148,7 @@ class EmbeddingService:
                     still_missing.append((h, _t))
                 to_fetch_l2 = still_missing
 
-                # mget 失败（如 cluster 跨 slot）时回落到单条 get
+                # pipeline 失败时回落到单条 get
                 if to_fetch_l2:
                     for h, t in to_fetch_l2:
                         val = await global_cache.get_embedding(t, text_hash=h)
@@ -148,8 +156,8 @@ class EmbeddingService:
                             self._l1_set(h, val)
                             results_map[h] = val
             except Exception as e:
-                # 兜底：mget 整体失败时回到单条 get
-                logger.warning(f"Embedding L2 mget 失败,回落到单条 get: {e}")
+                # 兜底：pipeline 整体失败时回到单条 get
+                logger.warning(f"Embedding L2 pipeline GET 失败,回落到单条 get: {e}")
                 for h, t in to_fetch_l2:
                     val = await global_cache.get_embedding(t, text_hash=h)
                     if val:
