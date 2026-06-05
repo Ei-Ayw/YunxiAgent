@@ -385,6 +385,13 @@ export const useChatStore = defineStore('chat', {
         }
       }
 
+      // P0-E: 创建 AbortController 并保存到 store,供 stop() 触发 abort
+      if (this.currentAbortController) {
+        try { this.currentAbortController.abort() } catch (_) {}
+      }
+      const controller = new AbortController()
+      this.currentAbortController = controller
+
       try {
         await fetchAgentStream(sessionId, prompt, (type, data) => {
           if (type === 'text') {
@@ -412,6 +419,8 @@ export const useChatStore = defineStore('chat', {
             this.lastMetrics = data
           }
           else if (type === 'langfuse') {
+            // P0-H: 收到 langfuse 事件时确保 assistant 占位存在(保证后续 text 可直接 append)
+            ensureAssistantPlaceholder()
             // 把本轮 trace_id 写回 assistant message,反馈时使用
             this.currentTraceId = data.trace_id || ''
             if (assistantIndex !== -1) {
@@ -421,12 +430,18 @@ export const useChatStore = defineStore('chat', {
           else if (type === 'error') {
             this.setError(data)
           }
-        })
+        }, controller.signal)
       } catch (error) {
-        this.setError(error.message)
+        // 用户主动中止时 AbortError 不当作业务错误
+        if (error?.name !== 'AbortError') {
+          this.setError(error.message)
+        }
       } finally {
         this.isLoading = false
         this.executionStatus = ''
+        if (this.currentAbortController === controller) {
+          this.currentAbortController = null
+        }
 
         if (assistantIndex !== -1) {
           const assistantMsg = this.sessions[sessionId][assistantIndex]
@@ -438,6 +453,18 @@ export const useChatStore = defineStore('chat', {
         // 刷新列表（更新 updated_at 字样）
         await this.loadSessionList(uStore.currentUser?.id)
       }
+    },
+
+    /**
+     * P0-E: 主动停止当前流式请求(由 UI 触发)
+     */
+    stop() {
+      if (this.currentAbortController) {
+        try { this.currentAbortController.abort() } catch (_) {}
+        this.currentAbortController = null
+      }
+      this.isLoading = false
+      this.executionStatus = ''
     },
 
     async rateLastReply(rating, opts = {}) {

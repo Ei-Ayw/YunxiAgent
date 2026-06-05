@@ -64,7 +64,11 @@ const renderedContent = computed(() => {
 const traceId = computed(() => props.message.trace_id || chatStore.currentTraceId || '')
 const traceUrl = computed(() => buildLangfuseTraceUrl(traceId.value))
 const isCurrentTurn = computed(() => traceId.value && traceId.value === chatStore.currentTraceId)
-const currentRating = computed(() => isCurrentTurn.value ? chatStore.currentRating : null)
+// P0-J: 历史消息的 rating 从消息本身读取(由 loadSessionFeedback 写入),允许重评
+const currentRating = computed(() => {
+  if (isCurrentTurn.value) return chatStore.currentRating
+  return props.message.rating || null
+})
 
 const handleRate = (rating) => {
   if (!traceId.value) {
@@ -151,14 +155,12 @@ const handleRate = (rating) => {
           <button
             class="rating-btn"
             :class="{ active: currentRating === 'up' }"
-            :disabled="!isCurrentTurn"
             @click="handleRate('up')"
             title="回答有用"
           >👍</button>
           <button
             class="rating-btn"
             :class="{ active: currentRating === 'down' }"
-            :disabled="!isCurrentTurn"
             @click="handleRate('down')"
             title="回答有问题"
           >👎</button>

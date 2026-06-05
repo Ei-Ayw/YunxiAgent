@@ -11,12 +11,36 @@ const userStore = useUserStore()
 const userInput = ref('')
 const isComposing = ref(false)
 
+// P0-D: 5 秒自动清除 errorMessage
+let errorClearTimer = null
+const scheduleErrorClear = () => {
+  if (errorClearTimer) {
+    clearTimeout(errorClearTimer)
+    errorClearTimer = null
+  }
+  if (!chatStore.errorMessage) return
+  errorClearTimer = setTimeout(() => {
+    chatStore.errorMessage = ''
+    errorClearTimer = null
+  }, 5000)
+}
+watch(
+  () => chatStore.errorMessage,
+  () => scheduleErrorClear()
+)
+
 watch(
   () => userStore.currentUser,
-  async (newUser) => {
-    if (newUser) {
-      await chatStore.loadSessionList(newUser.id)
+  async (newUser, oldUser) => {
+    if (!newUser) return
+    // P0-F: 切换到不同用户时,先把旧会话的本地状态清空,避免新用户拉列表时串号
+    if (oldUser && oldUser.id !== newUser.id) {
+      chatStore.currentSessionId = null
+      chatStore.sessions = {}
+      chatStore.currentTraceId = ''
+      chatStore.currentRating = null
     }
+    await chatStore.loadSessionList(newUser.id)
   },
   { immediate: true }
 )
@@ -95,6 +119,17 @@ const currentSessionTitle = computed(() => {
           </div>
         </div>
       </el-header>
+
+      <!-- P0-D: 顶部错误提示条(5 秒自动清除,也可手动关闭) -->
+      <el-alert
+        v-if="chatStore.errorMessage"
+        class="error-toast"
+        :title="chatStore.errorMessage"
+        type="error"
+        show-icon
+        :closable="true"
+        @close="chatStore.errorMessage = ''"
+      />
 
       <el-main class="chat-viewport">
         <el-scrollbar ref="scrollbarRef">
@@ -189,6 +224,17 @@ const currentSessionTitle = computed(() => {
   flex-direction: column;
   min-width: 0;
   background-color: var(--bg-primary);
+}
+
+/* P0-D: 错误提示条样式 */
+.error-toast {
+  margin: 8px 36px 0;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+.error-toast :deep(.el-alert__title) {
+  font-size: 13px;
+  font-weight: 500;
 }
 
 /* Header */
