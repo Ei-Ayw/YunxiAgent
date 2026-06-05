@@ -1,19 +1,27 @@
 <!--
   组件: SettingsDrawer.vue
-  
+
   功能描述: 个人中心设置抽屉。
-  已升级 Phase 7: 增加“技能管理”选项卡，支持语义化技能与 MCP 监控。
+  已升级 Phase 7: 增加"技能管理"选项卡，支持语义化技能与 MCP 监控。
+  P0 修复:
+    - P0-3: 专属 API Key 增加 v-model 与保存动作
+    - P0-4: "清空所有会话记录" 二次确认 + 真实逐个 removeSession
 -->
 <script setup>
 import { ref } from 'vue'
 import { useUserStore } from '../../stores/userStore'
+import { useChatStore } from '../../stores/chatStore'
 import { Plus, User, Setting, FolderDelete, Download, Cpu, Monitor } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import SkillMarket from './SkillMarket.vue'
 import SystemHealth from './SystemHealth.vue'
 
 const userStore = useUserStore()
+const chatStore = useChatStore()
 const activeTab = ref('profile')
+
+// P0-3: 专属 API Key 本地双向绑定
+const apiKeyInput = ref(userStore.apiKeyDraft || '')
 
 const handleAvatarUpload = async (options) => {
   const file = options.file
@@ -34,8 +42,50 @@ const handleSaveProfile = async () => {
   }
 }
 
+// P0-3: 保存专属 API Key
+const handleSaveApiKey = async () => {
+  try {
+    await userStore.updateApiKey(apiKeyInput.value)
+    ElMessage.success('API Key 已保存（仅本机生效）')
+  } catch (error) {
+    ElMessage.error('API Key 保存失败')
+  }
+}
+
+// P0-4: 清空所有会话（二次确认 + 真实删除）
 const handleClearData = () => {
-  ElMessage.warning('正在清理所有本地缓存...')
+  const total = chatStore.sessionList.length
+  if (total === 0) {
+    ElMessage.info('当前没有任何会话需要清理')
+    return
+  }
+  ElMessageBox.confirm(
+    `将彻底删除当前用户下 ${total} 个会话及其历史消息，且不可恢复。确认继续？`,
+    '清空所有会话',
+    {
+      type: 'warning',
+      confirmButtonText: '全部清空',
+      cancelButtonText: '取消',
+      confirmButtonClass: 'el-button--danger',
+    }
+  )
+    .then(async () => {
+      // 后端暂无一键清空接口：退化为遍历调用 removeSession
+      const ids = chatStore.sessionList.map(s => s.id)
+      let success = 0
+      for (const id of ids) {
+        try {
+          await chatStore.removeSession(id)
+          success += 1
+        } catch (e) {
+          // 跳过单条失败，错误信息已写入 chatStore.errorMessage（由 App.vue 监听展示）
+        }
+      }
+      ElMessage.success(`已清理 ${success}/${total} 个会话`)
+    })
+    .catch(() => {
+      // 用户取消二次确认，无需提示
+    })
 }
 </script>
 
@@ -53,7 +103,7 @@ const handleClearData = () => {
         <template #label>
           <span class="tab-label"><el-icon><User /></el-icon> 账户资料</span>
         </template>
-        
+
         <div class="settings-content" v-if="userStore.currentUser">
           <section class="settings-section center">
             <el-upload
@@ -62,8 +112,8 @@ const handleClearData = () => {
               :show-file-list="false"
             >
               <div class="avatar-wrapper">
-                <el-avatar 
-                  :size="80" 
+                <el-avatar
+                  :size="80"
                   :src="userStore.currentUser.avatar_path || ''"
                   class="huge-avatar"
                 >
@@ -92,7 +142,7 @@ const handleClearData = () => {
             <div class="action-buttons">
               <el-button :icon="Download" plain class="action-btn">导出 JSON 备份</el-button>
               <el-button :icon="FolderDelete" type="danger" plain class="action-btn" @click="handleClearData">
-                清空所有会话记录
+                清空所有会话
               </el-button>
             </div>
           </section>
@@ -116,10 +166,12 @@ const handleClearData = () => {
            <section class="settings-section">
             <el-form label-position="top">
               <el-form-item label="专属 API Key (智谱)">
-                <el-input 
-                  type="password" 
-                  placeholder="留空则使用系统全局配置" 
-                  show-password 
+                <!-- P0-3: 增加 v-model + 保存动作 -->
+                <el-input
+                  v-model="apiKeyInput"
+                  type="password"
+                  placeholder="留空则使用系统全局配置"
+                  show-password
                 />
               </el-form-item>
               <el-form-item label="默认推理模型">
@@ -128,6 +180,7 @@ const handleClearData = () => {
                   <el-option label="GLM-4-Flash (极速)" value="glm-4-flash" />
                 </el-select>
               </el-form-item>
+              <el-button type="primary" class="w-full" @click="handleSaveApiKey">保存模型配置</el-button>
             </el-form>
           </section>
         </div>

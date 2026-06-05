@@ -1,4 +1,5 @@
 <script setup>
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useChatStore } from '../../stores/chatStore'
 import { useUserStore } from '../../stores/userStore'
 import { Plus, ChatLineRound, Delete } from '@element-plus/icons-vue'
@@ -9,7 +10,26 @@ const chatStore = useChatStore()
 const userStore = useUserStore()
 
 const handleSwitch = (id) => chatStore.switchSession(id)
-const handleDelete = (id) => chatStore.removeSession(id)
+
+// P0-5: 删除会话前 ElMessageBox 二次确认
+const handleDelete = (id) => {
+  ElMessageBox.confirm(
+    '确定要删除这个会话吗？该会话下的所有消息都会一并删除，无法恢复。',
+    '删除会话',
+    {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+      confirmButtonClass: 'el-button--danger',
+    }
+  )
+    .then(() => {
+      chatStore.removeSession(id)
+    })
+    .catch(() => {
+      // 用户取消，不做处理
+    })
+}
 </script>
 
 <template>

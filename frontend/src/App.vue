@@ -1,18 +1,37 @@
 <!--
   组件: App.vue
-  
+
   功能描述: 根组件。已适配 Phase 6: 多用户初始化逻辑。
+  P0-1 修复: 监听 chatStore.errorMessage，使用 ElMessage 提示用户并自动清空。
 -->
 <script setup>
-import { onMounted } from 'vue'
+import { onMounted, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { useUserStore } from './stores/userStore'
+import { useChatStore } from './stores/chatStore'
 
 const userStore = useUserStore()
+const chatStore = useChatStore()
 
 onMounted(async () => {
   // 核心初始化：加载用户列表与当前选中的 User
   await userStore.init()
 })
+
+// P0-1: 全局错误监听 - 将 store 中静默写入的 errorMessage 转为可见的 toast
+watch(
+  () => chatStore.errorMessage,
+  (msg) => {
+    if (!msg) return
+    ElMessage.error({
+      message: msg,
+      duration: 5000,
+      showClose: true,
+    })
+    // 消费后立刻清空，避免下次重复弹出
+    chatStore.errorMessage = ''
+  }
+)
 </script>
 
 <template>

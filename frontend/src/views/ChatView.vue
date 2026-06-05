@@ -9,7 +9,7 @@ import SessionSidebar from '../components/layout/SessionSidebar.vue'
 const chatStore = useChatStore()
 const userStore = useUserStore()
 const userInput = ref('')
-const scrollbarRef = ref(null)
+const isComposing = ref(false)
 
 watch(
   () => userStore.currentUser,
@@ -22,6 +22,7 @@ watch(
 )
 
 const handleSend = () => {
+  if (isComposing.value) return
   if (!userInput.value.trim() || chatStore.isLoading) return
   const msg = userInput.value
   userInput.value = ''
@@ -50,13 +51,11 @@ const quickStarts = [
 
 <template>
   <el-container class="app-layout">
-    <!-- Sidebar -->
     <el-aside width="260px" class="layout-aside">
       <SessionSidebar />
     </el-aside>
 
     <el-container class="layout-main">
-      <!-- Header -->
       <el-header class="main-header glass-surface">
         <div class="header-inner">
           <span class="model-label">ZhiPu GLM-4.7-Flash</span>
@@ -67,15 +66,12 @@ const quickStarts = [
         </div>
       </el-header>
 
-      <!-- Chat area -->
       <el-main class="chat-viewport">
         <el-scrollbar ref="scrollbarRef">
           <div class="chat-content">
-
-            <!-- Empty state -->
             <transition name="fade">
               <div v-if="chatStore.currentMessages.length === 0" class="empty-state">
-                <div class="empty-icon">✦</div>
+                <div class="empty-icon">STAR</div>
                 <h1 class="empty-title accent-gradient-text">有什么可以帮您？</h1>
                 <p class="empty-sub">专业、精准、具备执行能力的 AI Agent</p>
                 <div class="quick-starts">
@@ -89,7 +85,6 @@ const quickStarts = [
               </div>
             </transition>
 
-            <!-- Messages -->
             <MessageBubble
               v-for="(msg, index) in chatStore.currentMessages"
               :key="msg._uiKey || index"
@@ -110,7 +105,6 @@ const quickStarts = [
         </el-scrollbar>
       </el-main>
 
-      <!-- Footer / Input -->
       <el-footer class="main-footer">
         <div class="input-wrap">
           <div class="input-card">
@@ -119,7 +113,9 @@ const quickStarts = [
               type="textarea"
               :autosize="{ minRows: 1, maxRows: 8 }"
               placeholder="发消息给 YunxiAgent…"
-              @keydown.enter.prevent.exact="handleSend"
+              @keydown.enter.exact="handleSend"
+              @compositionstart="isComposing = true"
+              @compositionend="isComposing = false"
               resize="none"
             />
             <div class="input-bar">
@@ -145,7 +141,6 @@ const quickStarts = [
     </el-container>
   </el-container>
 </template>
-
 <style scoped>
 .app-layout {
   height: 100vh;
