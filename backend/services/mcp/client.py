@@ -187,7 +187,7 @@ class MCPStdioClient:
                             # 此时，原本在那边 await 的 _send_request 就会瞬间苏醒并拿到结果
                             future.set_result(data.get("result"))
             except Exception as e:
-                logger.error(f"解析 MCP [{self.name}] 消息失败: {e}")
+                logger.exception(f"解析 MCP [{self.name}] 消息失败: {e}")
 
     # P3-修复: _listen_stderr 已删除。stderr 消费统一由 manager._consume_stderr 处理,
     # 避免同一 StreamReader 被两个协程并发 readline 触发 Python 3.9.6 的

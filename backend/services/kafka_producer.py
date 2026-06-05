@@ -106,7 +106,7 @@ class KafkaArchiveProducer:
             logger.debug(f"归档消息已送 Kafka [{session_id[:8]}]")
             return True
         except KafkaError as e:
-            logger.error(f"Kafka 发送失败 [{session_id[:8]}]: {e}")
+            logger.error(f"Kafka 发送失败 [{session_id[:8]}]: {e}", exc_info=True)
             return False
         except Exception as e:
             logger.error(f"Kafka 发送异常 [{session_id[:8]}]: {e}", exc_info=True)

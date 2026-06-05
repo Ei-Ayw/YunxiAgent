@@ -438,7 +438,7 @@ class ZhipuLLMProvider(BaseLLMProvider):
                             logger.error(f"[LLM] 1214 触发,messages_tail={preview}")
                         except Exception:
                             pass
-                    logger.error(f"智谱 API 调用异常: {err_msg}")
+                    logger.error(f"智谱 API 调用异常: {err_msg}", exc_info=True)
                     yield {"type": "error", "content": err_msg}
                     return
                 finally:

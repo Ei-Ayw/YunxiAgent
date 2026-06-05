@@ -208,7 +208,7 @@ class MemoryManager:
 
             self.trigger_background_tasks(session_id)
         except Exception as e:
-            logger.error(f"消息持久化失败: {e}")
+            logger.exception(f"消息持久化失败: {e}")
 
     async def add_message_with_tool_result(
         self,
@@ -241,7 +241,7 @@ class MemoryManager:
 
             self.trigger_background_tasks(session_id)
         except Exception as e:
-            logger.error(f"工具执行结果持久化失败: {e}")
+            logger.exception(f"工具执行结果持久化失败: {e}")
 
     async def add_trace_event(
         self,
@@ -288,7 +288,7 @@ class MemoryManager:
 
             self.trigger_background_tasks(session_id)
         except Exception as e:
-            logger.error(f"Trace 事件持久化失败: {e}")
+            logger.exception(f"Trace 事件持久化失败: {e}")
 
     async def list_sessions(self, user_id: str) -> List[Dict[str, Any]]:
         assert user_id and user_id != "guest_user", "user_id must be real, not guest"
@@ -437,5 +437,5 @@ class MemoryManager:
             logger.debug(f"add_messages_bulk 写入 {len(msgs)} 条, ids={ids}")
             return ids
         except Exception as e:
-            logger.error(f"add_messages_bulk 批量写入失败 ({len(msgs)} 条): {e}")
+            logger.exception(f"add_messages_bulk 批量写入失败 ({len(msgs)} 条): {e}")
             return []

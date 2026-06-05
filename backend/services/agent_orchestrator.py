@@ -485,7 +485,7 @@ class AgentOrchestrator:
                                     observation = f"错误: 工具 '{fname}' 未找到。"
                                     tool_span.set_metadata(tool_status="not_found")
                             except Exception as e:
-                                logger.error(f"工具执行异常: {str(e)}")
+                                logger.exception(f"工具执行异常: {e}")
                                 observation = f"出错: {str(e)}"
                                 tool_span.set_metadata(tool_status="error", tool_error=str(e)[:200])
                         finally:
@@ -674,7 +674,7 @@ class AgentOrchestrator:
                     break
 
             except Exception as e:
-                logger.error(f"推理循环异常: {str(e)}")
+                logger.exception(f"推理循环异常: {e}")
                 yield f"data: {json.dumps({'error': str(e)}, ensure_ascii=False)}\n\n"
                 break
 
@@ -696,7 +696,7 @@ class AgentOrchestrator:
                 )
             except Exception as _bulk_err:
                 # 批量失败时不阻塞 SSE 收尾,记录到 trace 便于排障
-                logger.error(f"P0-1 batch flush 失败: {_bulk_err}")
+                logger.exception(f"P0-1 batch flush 失败: {_bulk_err}")
 
         # SSE 流结束标志
         yield "data: [DONE]\n\n"

@@ -185,7 +185,7 @@ class HistoryRetriever:
             logger.info(f"ES 批量入库成功: {success}/{len(chunks)} chunks")
             return success
         except Exception as e:
-            logger.error(f"ES 批量写入失败: {str(e)}")
+            logger.exception(f"ES 批量写入失败: {e}")
             return 0
 
     async def search(
@@ -234,7 +234,7 @@ class HistoryRetriever:
                 "created_at": h["_source"].get("created_at", "")
             } for h in resp["hits"]["hits"]]
         except Exception as e:
-            logger.error(f"BM25 检索失败: {e}")
+            logger.exception(f"BM25 检索失败: {e}")
             return []
 
     async def _vector_search(self, query: str, user_id: str, date_filter: Optional[Dict], exclude_session: str = None) -> List[Dict]:
@@ -262,7 +262,7 @@ class HistoryRetriever:
                 "created_at": h["_source"].get("created_at", "")
             } for h in resp["hits"]["hits"]]
         except Exception as e:
-            logger.error(f"向量检索失败: {e}")
+            logger.exception(f"向量检索失败: {e}")
             return []
 
     def _rrf_fusion(self, bm25_results: List[Dict], vector_results: List[Dict], k: int = 60) -> List[Dict]:

@@ -91,4 +91,4 @@ def discover_tools(tools_package_path: str = "backend.services.tools"):
                 logger.debug(f"已扫描模块: {module_name}")
 
     except Exception as e:
-        logger.error(f"技能自动发现失败: {str(e)}")
+        logger.exception(f"技能自动发现失败: {e}")

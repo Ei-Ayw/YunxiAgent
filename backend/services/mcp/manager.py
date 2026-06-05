@@ -69,7 +69,7 @@ class MCPManager:
                 await self._connect_server(name, srv_config)
                     
         except Exception as e:
-            logger.error(f"加载 MCP 配置异常: {str(e)}")
+            logger.exception(f"加载 MCP 配置异常: {e}")
 
     async def _consume_stderr(self, name: str, stderr: asyncio.StreamReader):
         """
@@ -124,7 +124,7 @@ class MCPManager:
                 registry.register(proxy_tool)
 
         except Exception as e:
-            logger.error(f"连接 MCP Server [{name}] 失败: {str(e)}")
+            logger.exception(f"连接 MCP Server [{name}] 失败: {e}")
 
     async def stop_all(self):
         """

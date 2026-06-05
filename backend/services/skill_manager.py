@@ -70,7 +70,7 @@ class SkillManager:
                         if skill_obj:
                             new_skills[skill_id] = skill_obj
                     except Exception as e:
-                        logger.error(f"解析技能 {skill_id} 失败: {str(e)}")
+                        logger.exception(f"解析技能 {skill_id} 失败: {e}")
 
         self.skills = new_skills
         self._context_cache.clear()

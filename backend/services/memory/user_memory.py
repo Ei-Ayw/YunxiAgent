@@ -71,7 +71,7 @@ class UserMemoryStore:
             logger.debug(f"已加载用户记忆: {user_id} ({len(content)} 字符)")
             return content
         except Exception as e:
-            logger.error(f"加载用户记忆失败 [{user_id}]: {str(e)}")
+            logger.exception(f"加载用户记忆失败 [{user_id}]: {e}")
             return ""
 
     def load_entries(self, user_id: str) -> List[str]:
@@ -123,7 +123,7 @@ class UserMemoryStore:
             
             logger.info(f"用户记忆已保存: {user_id} ({len(truncated_entries)} 条)")
         except Exception as e:
-            logger.error(f"保存用户记忆失败 [{user_id}]: {str(e)}")
+            logger.exception(f"保存用户记忆失败 [{user_id}]: {e}")
 
     def add_entry(self, user_id: str, entry: str) -> bool:
         """

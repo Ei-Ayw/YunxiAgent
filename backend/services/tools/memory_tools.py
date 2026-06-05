@@ -76,7 +76,7 @@ class UpdateUserMemoryTool(BaseTool):
             else:
                 return f"该记忆已存在，无需重复添加：「{memory_content}」"
         except Exception as e:
-            logger.error(f"写入用户记忆失败: {str(e)}")
+            logger.exception(f"写入用户记忆失败: {e}")
             return f"写入失败: {str(e)}"
 
 
@@ -145,7 +145,7 @@ class SearchHistoryTool(BaseTool):
             return f"以下是从历史对话中检索到的相关记忆：\n\n{result}"
             
         except Exception as e:
-            logger.error(f"历史搜索失败: {str(e)}")
+            logger.exception(f"历史搜索失败: {e}")
             return f"搜索失败: {str(e)}"
 
 

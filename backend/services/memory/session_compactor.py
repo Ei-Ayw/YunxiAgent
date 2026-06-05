@@ -245,7 +245,7 @@ class SessionCompactor:
             return summary
 
         except Exception as e:
-            logger.error(f"LLM 压缩失败: {str(e)}")
+            logger.exception(f"LLM 压缩失败: {e}")
             # 降级策略:简单截断
             return self._fallback_compress(messages, max_summary_tokens)
 
