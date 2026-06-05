@@ -109,11 +109,13 @@ class HistoryRetriever:
                         "embedding": {
                             "type": "dense_vector", # 向量字段
                             "dims": 2048,           # Zhipu-Embedding-V2 的维度
-                            """
-                            ES 的选择：Elasticsearch 官方目前的 native 向量搜索（KNN）主要是基于 HNSW 算法实现的。HNSW 虽然比 IVF 稍微多占一点内存，但它的查询速度（QPS）和召回率（Accuracy）的平衡点目前被公认为在通用搜索场景下是最好的。
-                            IVF 的场景：IVF 通常在像 Faiss 这样的专门库里用得比较多，适合那种超大规模（比如上亿级向量）且对内存极度敏感的场景。而对于我们的 Agent 对话记忆（百万级以内），HNSW 的性能是绰绰有余的，能实现毫秒级的响应。
-                            """
-                            # 在 Elasticsearch 8.x 版本中，只要你在 dense_vector 字段上设置了 "index": True，ES 底层就会自动为你创建 HNSW 索引
+                            # 修复: 之前用了三引号 """...""" 写中文注释,
+                            # 在 Python dict 字面量里这是字符串字面量,不是注释!
+                            # 导致 dims 的 value 变成 "2048, ..." 长串,index 键被解析
+                            # 为那个长串的子字段,ES 8.17 拒绝 dense_vector 子键的
+                            # 'index' 参数,抛 mapper_parsing_exception。
+                            # 改成单行 # 注释即可。
+                            # 在 Elasticsearch 8.x 版本中,只要你在 dense_vector 字段上设置了 "index": True,ES 底层就会自动为你创建 HNSW 索引
                             "index": True,          # 开启 HNSW 索引实现快速 KNN 搜索
                             "similarity": "cosine"  # 余弦相似度
                         },
