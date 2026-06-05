@@ -10,6 +10,7 @@ aiosqlite
 tiktoken
 numpy
 elasticsearch>=8.17,<9.0
+aiohttp>=3.9.0
 pytest
 pytest-asyncio
 redis[hiredis]>=5.0.0

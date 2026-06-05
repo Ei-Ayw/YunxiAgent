@@ -33,9 +33,11 @@ class MCPStdioClient:
         
         # 为什么要开启后台任务？
         # 因为我们不知道 Server 什么时候会说话。
-        # 所以必须开两个“耳朵”（协程）一直听着，不能让主程序卡住。
-        asyncio.create_task(self._listen_stdout()) # 听“正常话”（结果）
-        asyncio.create_task(self._listen_stderr()) # 听“牢骚话”（日志和报错）
+        # 所以必须开两个"耳朵"（协程）一直听着，不能让主程序卡住。
+        asyncio.create_task(self._listen_stdout())  # 听"正常话"（结果）
+        # P3-修复: 删除本地的 _listen_stderr。stderr 的消费由 manager._consume_stderr
+        # 统一处理(打 logger.warning 级别),重复消费会撞 StreamReader 的 readuntil 互斥锁,
+        # 抛 RuntimeError("readuntil() called while another coroutine is already waiting")。
 
     async def initialize(self):
         """
@@ -92,10 +94,12 @@ class MCPStdioClient:
 
     async def _send_request(self, method: str, params: Dict[str, Any] = None) -> Any:
         """
-        发送一个“需要回复”的请求。
+        发送一个"需要回复"的请求。
         重点：异步匹配逻辑
+        P3-修复: 移除 self.process.stdin.at_eof() 预检——stdin 是 StreamWriter,
+        没有 at_eof() 属性,会抛 AttributeError。process 自身的 None 检查足够。
         """
-        if not self.process or self.process.stdin.at_eof():
+        if not self.process:
             raise Exception(f"MCP Server [{self.name}] 链接已断开")
 
         # 1. 领个号
@@ -134,10 +138,11 @@ class MCPStdioClient:
 
     async def _send_notification(self, method: str, params: Dict[str, Any] = None):
         """
-        发送一个“不需要回复”的通知。
+        发送一个"不需要回复"的通知。
         就像打声招呼就走，所以不需要 ID，也不需要 Future。
+        P3-修复: 移除 stdin.at_eof() 预检(StreamWriter 无此属性)。
         """
-        if not self.process or self.process.stdin.at_eof():
+        if not self.process:
             return
             
         notification = {
@@ -152,10 +157,15 @@ class MCPStdioClient:
     async def _listen_stdout(self):
         """
         后台监控：一直盯着 Server 的嘴巴（stdout）看。
-        这是整个异步交互的“心脏”。
+        这是整个异步交互的"心脏"。
+        P3-修复: 不用 at_eof() 预检,readline 收到 b"" 即 EOF,避免与 stderr 协程互撞。
         """
-        while self.process and not self.process.stdout.at_eof():
-            line = await self.process.stdout.readline() # 一行一行读
+        while self.process:
+            try:
+                line = await self.process.stdout.readline()
+            except Exception as e:
+                logger.warning(f"[MCP-Stdout:{self.name}] 读取异常: {e}")
+                break
             if not line: break
             
             try:
@@ -179,11 +189,6 @@ class MCPStdioClient:
             except Exception as e:
                 logger.error(f"解析 MCP [{self.name}] 消息失败: {e}")
 
-    async def _listen_stderr(self):
-        """后台监控：把 Server 报的错转成我们的日志"""
-        while self.process and not self.process.stderr.at_eof():
-            line = await self.process.stderr.readline()
-            if not line: break
-            msg = line.decode("utf-8").strip()
-            if msg:
-                logger.debug(f"[MCP-Stderr:{self.name}] {msg}")
+    # P3-修复: _listen_stderr 已删除。stderr 消费统一由 manager._consume_stderr 处理,
+    # 避免同一 StreamReader 被两个协程并发 readline 触发 Python 3.9.6 的
+    # readuntil 互斥检查,抛 RuntimeError。

@@ -74,9 +74,11 @@ class MCPManager:
     async def _consume_stderr(self, name: str, stderr: asyncio.StreamReader):
         """
         后台消费子进程的 stderr，防止缓冲区写满导致进程卡死，并记录异常日志。
+        P3-修复: 不用 at_eof() 预检,readline 收到 b"" 即 EOF,避免与其他
+        协程抢同一 StreamReader 触发 readuntil 互斥锁(Python 3.9.6 BPO)。
         """
         try:
-            while not stderr.at_eof():
+            while True:
                 line = await stderr.readline()
                 if not line:
                     break

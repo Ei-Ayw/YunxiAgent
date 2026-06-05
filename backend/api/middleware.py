@@ -220,16 +220,9 @@ class RequestIdMiddleware:
                 # 塞入耗时统计 Header
                 headers.append((b"x-process-time-ms", str(elapsed_ms).encode()))
                 message["headers"] = headers
-            # P0-8: 响应体也走一遍 mask(主要防响应里回显 token/password)
-            elif message["type"] == "http.response.body":
-                body = message.get("body", b"") or b""
-                if body:
-                    try:
-                        masked = _try_mask_text(body.decode("utf-8", errors="ignore"))
-                        if isinstance(masked, str):
-                            message["body"] = masked.encode("utf-8")
-                    except Exception:
-                        pass
+            # P1-修复: 响应体 PII mask 改在日志阶段做(在 finally 块的 body_chunks 上),
+            # 不能再在 http.response.body 阶段改 message["body"],否则会与
+            # 上一阶段已发出的 Content-Length 头不一致,触发 h11 LocalProtocolError。
             # 调用原生的发送函数
             await send(message)
 
