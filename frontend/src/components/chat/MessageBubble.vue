@@ -99,7 +99,12 @@ const handleRate = (rating) => {
 
       <!-- Trace round card (新结构) -->
       <div v-if="isTraceRound" class="trace-card trace-round">
-        <button class="trace-header" @click="toggleTrace">
+        <button
+          class="trace-header"
+          :aria-expanded="!traceCollapsed"
+          aria-controls="trace-body"
+          @click="toggleTrace"
+        >
           <span>{{ message.title || `第 ${message.round} 轮推理` }}</span>
           <span class="trace-status" :class="message.status">{{ message.status === 'success' ? '✅ 成功' : message.status === 'error' ? '❌ 失败' : '⏳ 执行中' }}</span>
         </button>
@@ -140,12 +145,16 @@ const handleRate = (rating) => {
           <button
             class="rating-btn"
             :class="{ active: currentRating === 'up' }"
+            :aria-label="currentRating === 'up' ? '取消点赞' : '回答有用,点赞'"
+            :aria-pressed="currentRating === 'up'"
             @click="handleRate('up')"
             title="回答有用"
           >👍</button>
           <button
             class="rating-btn"
             :class="{ active: currentRating === 'down' }"
+            :aria-label="currentRating === 'down' ? '取消点踩' : '回答有问题,点踩'"
+            :aria-pressed="currentRating === 'down'"
             @click="handleRate('down')"
             title="回答有问题"
           >👎</button>

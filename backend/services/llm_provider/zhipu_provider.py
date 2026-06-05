@@ -174,7 +174,8 @@ class ZhipuLLMProvider(BaseLLMProvider):
             self._timeout = self._timeout_sec
         self.client = ZhipuAI(api_key=api_key, timeout=self._timeout)
         self.default_model = default_model
-        self._legacy_tools: List[Dict[str, Any]] = []
+        # P1-BB4: 删除共享可变 _legacy_tools,改由调用方通过 kwargs 传 tools
+        # 旧实现: 并发请求 A 调 bind_tools([]) 时,正在跑的请求 B 会瞬间失去 tools
         logger.info(
             f"智谱 LLM 提供商初始化完成, 默认模型: {default_model}, "
             f"超时: connect={_connect}s read={_read}s"
@@ -182,9 +183,13 @@ class ZhipuLLMProvider(BaseLLMProvider):
 
     def bind_tools(self, tools: List[Dict[str, Any]]) -> None:
         """
-        [不推荐] 绑定工具。仅为兼容旧版。
+        P1-BB4: bind_tools 已被 NotImplementedError 替代。
+        旧实现共享 self._legacy_tools, 并发场景会出现"工具突然消失"的诡异 bug。
+        请改用 astream(tools=...) / acomplete(tools=...) 通过 kwargs 传。
         """
-        self._legacy_tools = tools
+        raise NotImplementedError(
+            "P1-BB4: bind_tools() 已删除,请改用 astream(tools=...) 或 acomplete(tools=...) 通过 kwargs 传"
+        )
 
     async def complete(self, messages: List[Dict[str, str]], **kwargs) -> Dict[str, Any]:
         """非流式调用，返回完整 assistant 文本。"""
@@ -220,7 +225,7 @@ class ZhipuLLMProvider(BaseLLMProvider):
         temperature = kwargs.get("temperature", 0.7)
         max_tokens = kwargs.get("max_tokens", 4096)
 
-        tools = kwargs.get("tools") or self._legacy_tools
+        tools = kwargs.get("tools")
         tool_choice = kwargs.get("tool_choice", "auto") if tools else None
 
         safe_messages = self._sanitize_messages(messages)

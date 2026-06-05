@@ -4,6 +4,9 @@
 功能描述: 全局结构化日志管理。
 支持控制台与文件的双路输出，并具备日志滚动（Rotation）功能。
 文件日志默认存储在 data/logs/ 目录下。
+
+P1-BB3 适配: RequestContextFilter 把 request_id / user_id / session_id 从
+contextvars 注入到每条 log record(若可解析)。所有 handler 共享同一个 filter。
 """
 import logging
 import os
@@ -11,20 +14,31 @@ import sys
 import time
 from logging.handlers import RotatingFileHandler
 
-# 注意：由于 logger 在 config 之前加载可能会有路径问题，
-# 这里采用硬编码默认值或延迟加载策略。
-# 但通常 backend.core.config 会先于业务代码加载。
-# 通常情况下，框架启动的第一句代码就会把 config 准备好。
-# 所以上面那个 except 分支在实际生产运行中大概率是不会触发的。
-# 写这个只是为了兜底，买个保险以防万一。
 try:
     from backend.core.config import settings, BASE_DIR
     LOG_LEVEL = getattr(settings, "LOG_LEVEL", "INFO")
-    # LOG_DIR 优先用 config,缺失时拼 BASE_DIR 绝对路径
     LOG_DIR = getattr(settings, "LOG_DIR", None) or os.path.join(BASE_DIR, "data", "logs")
 except ImportError:
     LOG_LEVEL = "INFO"
     LOG_DIR = "data/logs"
+
+
+class RequestContextFilter(logging.Filter):
+    """
+    P1-BB3: 从 contextvars 取 request_id / user_id / session_id,塞进每条 log record。
+    """
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            # 延迟 import 避免循环依赖(logger 在 config 之前)
+            from backend.api.middleware import request_id_ctx, user_id_ctx, session_id_ctx
+            record.request_id = request_id_ctx.get() or "-"
+            record.user_id = user_id_ctx.get() or "-"
+            record.session_id = session_id_ctx.get() or "-"
+        except Exception:
+            record.request_id = "-"
+            record.user_id = "-"
+            record.session_id = "-"
+        return True
 
 
 def setup_logger(name: str = "yunxi_agent") -> logging.Logger:
@@ -33,20 +47,18 @@ def setup_logger(name: str = "yunxi_agent") -> logging.Logger:
     """
     _logger = logging.getLogger(name)
     _logger.setLevel(LOG_LEVEL)
-    # 防止日志事件冒泡到 root logger(避免被 uvicorn/其他库重复输出)
     _logger.propagate = False
 
     if not _logger.handlers:
-        # 1. 定义格式 —— UTC ISO 8601 + %z
-        # 控制台格式（精简）
+        # 控制台格式(精简,带 request_id 便于追踪)
         console_formatter = logging.Formatter(
-            "[%(asctime)s] %(levelname)s in %(module)s: %(message)s",
+            "[%(asctime)s] [%(levelname)s] [req=%(request_id)s] [uid=%(user_id)s] [sid=%(session_id)s] %(name)s.%(module)s: %(message)s",
             datefmt="%Y-%m-%dT%H:%M:%S%z",
         )
         console_formatter.converter = time.gmtime
-        # 文件格式（详细，含行号）
+        # 文件格式(详细,含行号)
         file_formatter = logging.Formatter(
-            "[%(asctime)s] [%(levelname)s] [%(name)s] [%(module)s:%(lineno)d] - %(message)s",
+            "[%(asctime)s] [%(levelname)s] [req=%(request_id)s] [uid=%(user_id)s] [sid=%(session_id)s] [%(name)s] [%(module)s:%(lineno)d] - %(message)s",
             datefmt="%Y-%m-%dT%H:%M:%S%z",
         )
         file_formatter.converter = time.gmtime
@@ -62,8 +74,6 @@ def setup_logger(name: str = "yunxi_agent") -> logging.Logger:
                 os.makedirs(LOG_DIR, exist_ok=True)
 
             log_file = os.path.join(LOG_DIR, "app.log")
-            # 每个文件 5MB，保留 5 个备份
-            # Python 3.10+ 才支持 utc=True，这里手动用 utcformatter 处理
             file_handler = RotatingFileHandler(
                 log_file,
                 maxBytes=5 * 1024 * 1024,
@@ -74,6 +84,11 @@ def setup_logger(name: str = "yunxi_agent") -> logging.Logger:
             _logger.addHandler(file_handler)
         except Exception as e:
             print(f"无法初始化文件日志系统: {str(e)}")
+
+        # 4. 给所有 handler 装 filter,把 ctx 信息注入 record
+        ctx_filter = RequestContextFilter()
+        for h in _logger.handlers:
+            h.addFilter(ctx_filter)
 
     return _logger
 

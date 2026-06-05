@@ -115,6 +115,9 @@ def _is_sse_request(scope: dict) -> bool:
 # 这样你在任何 service 或 logger 文件的代码里，不需要传递参数就能读到当前请求的 ID
 # ---------------------------------------------------------------------------
 request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
+# P1-BB3: 让 logger 能把 user_id / session_id 注入到每条 log record
+user_id_ctx: ContextVar[str] = ContextVar("user_id", default="-")
+session_id_ctx: ContextVar[str] = ContextVar("session_id", default="-")
 
 
 def current_request_id() -> str:
@@ -182,6 +185,9 @@ class RequestIdMiddleware:
         _set_request_id(scope, req_id)
         # 3. 设置 ContextVar，让整条链路的日志都能自动带上这个 ID
         token = request_id_ctx.set(req_id)
+        # P1-BB3: 同步把 user_id / session_id 写入 ctx,logger 自动注入
+        user_id_token = user_id_ctx.set(_get_header(scope, b"x-user-id") or "-")
+        session_id_token = session_id_ctx.set(_get_header(scope, b"x-session-id") or "-")
 
         # 记录请求进入的精确时间点
         started_at = time.perf_counter()
@@ -242,6 +248,8 @@ class RequestIdMiddleware:
                 pass
             # 请求处理完后，必须清理 ContextVar 防止内存泄露或 ID 污染
             request_id_ctx.reset(token)
+            user_id_ctx.reset(user_id_token)
+            session_id_ctx.reset(session_id_token)
 
 
 # ---------------------------------------------------------------------------

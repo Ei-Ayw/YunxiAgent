@@ -10,6 +10,33 @@ const userStore = useUserStore()
 
 const handleSwitch = (id) => chatStore.switchSession(id)
 
+/**
+ * 解析 updated_at 为相对友好的时间显示。
+ * - 今天: HH:mm
+ * - 昨天: 昨天 HH:mm
+ * - 本年: MM-DD
+ * - 更早: YYYY-MM-DD
+ * 兼容 ISO 8601 ('2025-01-15T10:30:00') 与 'YYYY-MM-DD HH:mm:ss'。
+ */
+const formatRelativeTime = (input) => {
+  if (!input) return ''
+  const d = new Date(String(input).replace(' ', 'T'))
+  if (Number.isNaN(d.getTime())) return ''
+  const now = new Date()
+  const sameDay = (a, b) =>
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  const pad = (n) => String(n).padStart(2, '0')
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  if (sameDay(d, now)) return `今天 ${hm}`
+  if (sameDay(d, yesterday)) return `昨天 ${hm}`
+  if (d.getFullYear() === now.getFullYear()) return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
 // P0-5: 删除会话前 ElMessageBox 二次确认
 const handleDelete = (id) => {
   ElMessageBox.confirm(
@@ -74,7 +101,7 @@ const handleKeyActivate = (e, id) => {
         <div class="session-dot" :class="{ active: chatStore.currentSessionId === item.id }"></div>
         <div class="session-text">
           <span class="session-name">{{ item.title || '新会话' }}</span>
-          <span class="session-time">{{ item.updated_at?.split(' ')[1] }}</span>
+          <span class="session-time">{{ formatRelativeTime(item.updated_at) }}</span>
         </div>
         <button class="delete-btn" aria-label="删除会话" @click.stop="handleDelete(item.id)">
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
@@ -256,6 +283,12 @@ const handleKeyActivate = (e, id) => {
   opacity: 1;
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+/* 触摸设备(无 hover)默认就要能看到删除按钮,否则手机端无法管理会话 */
+@media (hover: none) {
+  .delete-btn { opacity: 0.6; }
+  .session-item:active .delete-btn { opacity: 1; }
 }
 
 /* Footer */

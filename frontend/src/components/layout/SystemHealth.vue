@@ -40,11 +40,13 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useChatStore } from '../../stores/chatStore'
+import { useUserStore } from '../../stores/userStore'
 import { fetchMcpStatus } from '../../api/agent'
 
 const chatStore = useChatStore()
+const userStore = useUserStore()
 const lastMetrics = computed(() => chatStore.lastMetrics)
 const isConnected = ref(true)
 const mcpServers = ref([])
@@ -62,18 +64,30 @@ const fetchMCPStatus = async () => {
   }
 }
 
-onMounted(() => {
+// 抽屉打开时才轮询,关闭即停,避免无谓的后端请求
+const startPolling = () => {
+  if (pollTimer) return
   fetchMCPStatus()
-  // P1-4: 每 30 秒刷新一次 MCP 状态,保存 timer 句柄
   pollTimer = setInterval(fetchMCPStatus, 30000)
-})
-
-onUnmounted(() => {
-  // P1-4: 组件卸载时清理定时器,避免内存泄漏
+}
+const stopPolling = () => {
   if (pollTimer) {
     clearInterval(pollTimer)
     pollTimer = null
   }
+}
+
+onMounted(() => {
+  if (userStore.isSettingsOpen) startPolling()
+})
+watch(() => userStore.isSettingsOpen, (open) => {
+  if (open) startPolling()
+  else stopPolling()
+})
+
+onUnmounted(() => {
+  // 组件卸载时清理定时器,避免内存泄漏
+  stopPolling()
 })
 </script>
 

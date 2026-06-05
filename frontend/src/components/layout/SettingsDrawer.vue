@@ -24,13 +24,29 @@ const activeTab = ref('profile')
 // P0-3: 专属 API Key 本地双向绑定
 const apiKeyInput = ref(userStore.apiKeyDraft || '')
 
+// 头像上传前端预校验(后端还有 MIME/magic 嗅探兜底)
+const AVATAR_MAX_BYTES = 5 * 1024 * 1024
+const AVATAR_ALLOWED_MIME = ['image/png', 'image/jpeg', 'image/webp']
+
 const handleAvatarUpload = async (options) => {
   const file = options.file
+  // 1. 大小校验
+  if (file.size > AVATAR_MAX_BYTES) {
+    ElMessage.warning(`头像过大,上限 ${AVATAR_MAX_BYTES / 1024 / 1024}MB`)
+    return
+  }
+  // 2. MIME 校验
+  if (!AVATAR_ALLOWED_MIME.includes(file.type)) {
+    ElMessage.warning('仅支持 PNG / JPEG / WebP 格式')
+    return
+  }
   try {
     await userStore.updateAvatar(file)
     ElMessage.success('头像上传成功')
   } catch (error) {
-    ElMessage.error('头像上传失败')
+    // 把后端 detail 透传,不再"上传失败"一锅端
+    const detail = error?.response?.data?.detail || error?.message
+    ElMessage.error(detail ? `头像上传失败: ${detail}` : '头像上传失败')
   }
 }
 
@@ -50,6 +66,23 @@ const handleSaveApiKey = async () => {
     ElMessage.success('API Key 已保存（仅本机生效）')
   } catch (error) {
     ElMessage.error('API Key 保存失败')
+  }
+}
+
+// P1-FF1: 模型配置页(API Key + preferred_model)统一保存
+// 旧实现只保存 API Key,preferred_model 改了也没生效
+const handleSaveConfig = async () => {
+  try {
+    const model = userStore.currentUser?.preferred_model || null
+    await userStore.updateApiKey(apiKeyInput.value)
+    if (model !== null) {
+      const { updateUserProfile } = await import('../../api/agent')
+      await updateUserProfile(userStore.currentUser.id, { preferred_model: model })
+      userStore.currentUser.preferred_model = model
+    }
+    ElMessage.success('模型配置已保存')
+  } catch (error) {
+    ElMessage.error(`模型配置保存失败: ${error.message || error}`)
   }
 }
 
@@ -178,7 +211,7 @@ const handleClearData = () => {
                   <el-option label="GLM-4-Flash (极速)" value="glm-4-flash" />
                 </el-select>
               </el-form-item>
-              <el-button type="primary" class="w-full" @click="handleSaveApiKey">保存模型配置</el-button>
+              <el-button type="primary" class="w-full" @click="handleSaveConfig">保存模型配置</el-button>
             </el-form>
           </section>
         </div>
