@@ -13,6 +13,11 @@ export const useUserStore = defineStore('user', {
     userList: [],
     isSettingsOpen: false,
     isLoading: false,
+    /**
+     * P0-3 适配: 当前用户输入的专属 API Key。
+     * 后端 User 表暂无此列，仅保存在 Pinia 内存中（后续如需持久化可走 localStorage）。
+     */
+    apiKeyDraft: '',
   }),
 
   actions: {
@@ -65,6 +70,20 @@ export const useUserStore = defineStore('user', {
       await updateUserProfile(this.currentUser.id, { username: name })
       this.currentUser.username = name
       await this.loadUserList()
+    },
+
+    /**
+     * P0-3 适配: 保存用户专属 API Key。
+     * 由于后端暂未提供 api_key 字段，先把草稿值落到 store，
+     * 后续后端补齐 UserUpdateSchema.api_key 后，再走 updateUserProfile 上传。
+     */
+    async updateApiKey(key) {
+      this.apiKeyDraft = String(key || '')
+      // 预留：后端支持后恢复下列调用
+      // if (this.currentUser) {
+      //   await updateUserProfile(this.currentUser.id, { api_key: this.apiKeyDraft })
+      // }
+      return this.apiKeyDraft
     },
 
     toggleSettings() {
