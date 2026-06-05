@@ -5,14 +5,15 @@
  * 支持会话列表加载、历史消息恢复。
  */
 import { defineStore } from 'pinia'
-import { 
-  createSession, 
-  fetchAgentStream, 
-  listSessions, 
+import { ElMessage } from 'element-plus'
+import {
+  createSession,
+  fetchAgentStream,
+  listSessions,
   getSessionMessages,
   deleteSession
 } from '../api/agent.js'
-import { useUserStore } from './userStore.js'
+import { useUserStore, STORAGE_KEYS } from './userStore.js'
 
 const truncateText = (text, max = 180) => {
   const s = String(text || '').replace(/\s+/g, ' ').trim()
@@ -28,7 +29,7 @@ const formatMs = (ms) => {
 }
 
 const STAGE_ORDER = ['reasoning_start', 'tool_call', 'tool_result', 'time_cost', 'reasoning_end']
-const TRACE_UI_STORAGE_KEY = 'yunxi_trace_expanded_v1'
+const TRACE_UI_STORAGE_KEY = STORAGE_KEYS.traceExpanded
 
 let messageKeySeed = 0
 const nextMessageKey = () => `msg_${Date.now()}_${messageKeySeed++}`
@@ -253,6 +254,18 @@ export const useChatStore = defineStore('chat', {
 
   actions: {
     /**
+     * 统一写入错误信息(同时弹 ElMessage)。
+     * 组件或其他 action 改用此方法,避免直接 mutation state.errorMessage。
+     */
+    setError(message) {
+      const text = String(message || '').trim()
+      this.errorMessage = text
+      if (text) {
+        try { ElMessage.error(text) } catch (_) {}
+      }
+    },
+
+    /**
      * 加载指定用户的所有历史会话列表
      */
     async loadSessionList(userId) {
@@ -269,7 +282,7 @@ export const useChatStore = defineStore('chat', {
           this.sessions = {}
         }
       } catch (error) {
-        this.errorMessage = '加载会话列表失败'
+        this.setError('加载会话列表失败')
       }
     },
 
@@ -282,7 +295,7 @@ export const useChatStore = defineStore('chat', {
         const messages = await getSessionMessages(sessionId)
         this.sessions[sessionId] = rebuildHistoryMessages(messages)
       } catch (error) {
-        this.errorMessage = '加载历史消息失败'
+        this.setError('加载历史消息失败')
       }
     },
 
@@ -344,11 +357,11 @@ export const useChatStore = defineStore('chat', {
             this.lastMetrics = data
           }
           else if (type === 'error') {
-            this.errorMessage = data
+            this.setError(data)
           }
         })
       } catch (error) {
-        this.errorMessage = error.message
+        this.setError(error.message)
       } finally {
         this.isLoading = false
         this.executionStatus = ''
@@ -373,7 +386,7 @@ export const useChatStore = defineStore('chat', {
         this.sessions[sessionId] = []
         await this.loadSessionList(uStore.currentUser?.id)
       } catch (error) {
-        this.errorMessage = '创建新会话失败'
+        this.setError('创建新会话失败')
       }
     },
 
@@ -404,7 +417,7 @@ export const useChatStore = defineStore('chat', {
         }
         await this.loadSessionList(uStore.currentUser?.id)
       } catch (error) {
-        this.errorMessage = '删除失败'
+        this.setError('删除失败')
       }
     }
   },

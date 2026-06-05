@@ -8,6 +8,23 @@
 const API_BASE_URL = 'http://localhost:8000/api/v1'
 const API_ORIGIN = API_BASE_URL.replace('/api/v1', '')
 
+// Langfuse SaaS 域名。生产可由 .env 注入 VITE_LANGFUSE_HOST 覆盖。
+const LANGFUSE_PUBLIC_HOST = import.meta.env.VITE_LANGFUSE_HOST || 'https://jp.cloud.langfuse.com'
+export const buildLangfuseTraceUrl = (traceId) => {
+  if (!traceId) return ''
+  return `${LANGFUSE_PUBLIC_HOST}/trace/${traceId}`
+}
+
+/**
+ * 统一 fetch 状态守卫:非 2xx 抛出友好错误,带状态码与 statusText。
+ */
+const checkStatus = (response) => {
+  if (!response.ok) {
+    throw new Error(`请求失败: ${response.status} ${response.statusText || ''}`.trim())
+  }
+  return response
+}
+
 /* --- 用户管理 --- */
 
 const normalizeAvatarPath = (user) => {
@@ -21,6 +38,7 @@ const normalizeAvatarPath = (user) => {
 
 export const listUsers = async () => {
   const response = await fetch(`${API_BASE_URL}/user/list`)
+  checkStatus(response)
   const data = await response.json()
   return Array.isArray(data) ? data.map(normalizeAvatarPath) : data
 }
@@ -32,6 +50,7 @@ export const createUser = async (username) => {
     method: 'POST',
     body: formData
   })
+  checkStatus(response)
   const data = await response.json()
   return normalizeAvatarPath(data)
 }
@@ -43,6 +62,7 @@ export const uploadAvatar = async (userId, file) => {
     method: 'POST',
     body: formData
   })
+  checkStatus(response)
   const data = await response.json()
   if (data?.avatar_url?.startsWith('/')) {
     data.avatar_url = `${API_ORIGIN}${data.avatar_url}`
@@ -56,11 +76,13 @@ export const updateUserProfile = async (userId, data) => {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data)
   })
+  checkStatus(response)
   return await response.json()
 }
 
 export const getUserProfile = async (userId) => {
   const response = await fetch(`${API_BASE_URL}/user/${userId}/profile`)
+  checkStatus(response)
   const data = await response.json()
   return normalizeAvatarPath(data)
 }
@@ -69,16 +91,19 @@ export const getUserProfile = async (userId) => {
 
 export const fetchSkillList = async () => {
   const response = await fetch(`${API_BASE_URL}/skill/list`)
+  checkStatus(response)
   return await response.json()
 }
 
 export const reloadSkills = async () => {
   const response = await fetch(`${API_BASE_URL}/skill/reload`, { method: 'POST' })
+  checkStatus(response)
   return await response.json()
 }
 
 export const fetchMcpStatus = async () => {
   const response = await fetch(`${API_BASE_URL}/skill/mcp/status`)
+  checkStatus(response)
   return await response.json()
 }
 
@@ -115,6 +140,60 @@ export const deleteSession = async (sessionId) => {
 
 /* --- 流式对话 --- */
 
+/**
+ * 解析单行 SSE data: 字段,把识别到的事件通过 onEvent(type, payload) 抛出。
+ * 返回值: 若该行触发了"有用事件"(text / trace / tool_result / langfuse / error),
+ *        返回 true,让调用方更新 emittedUsefulEvent 闭包变量。
+ * 若为 [DONE] 哨兵,返回 'DONE',让调用方提前终止。
+ */
+const parseSseLine = (line, onEvent) => {
+  if (!line.startsWith('data: ')) return false
+  const dataStr = line.slice(6).trim()
+  if (!dataStr) return false
+  if (dataStr === '[DONE]') return 'DONE'
+
+  let dataObj
+  try {
+    dataObj = JSON.parse(dataStr)
+  } catch (e) {
+    return false
+  }
+
+  if (dataObj.trace) {
+    onEvent('trace', dataObj.trace)
+    return true
+  }
+  if (dataObj.tool_result) {
+    onEvent('tool_result', dataObj.tool_result)
+    return true
+  }
+  if (dataObj.reasoning === true && Object.prototype.hasOwnProperty.call(dataObj, 'content')) {
+    // 思维链不作为主回答渲染，避免打乱 Trace/Answer 顺序
+    return false
+  }
+  if (Object.prototype.hasOwnProperty.call(dataObj, 'content')) {
+    onEvent('text', dataObj.content)
+    return true
+  }
+  if (dataObj.status) {
+    onEvent('status', dataObj.status)
+    return false
+  }
+  if (dataObj.metrics) {
+    onEvent('metrics', dataObj.metrics)
+    return false
+  }
+  if (dataObj.langfuse && dataObj.langfuse.trace_id) {
+    onEvent('langfuse', dataObj.langfuse)
+    return true
+  }
+  if (dataObj.error) {
+    onEvent('error', dataObj.error)
+    return true
+  }
+  return false
+}
+
 export const fetchAgentStream = async (sessionId, prompt, onEvent) => {
   const response = await fetch(`${API_BASE_URL}/chat/stream`, {
     method: 'POST',
@@ -135,6 +214,17 @@ export const fetchAgentStream = async (sessionId, prompt, onEvent) => {
 
   let emittedUsefulEvent = false
 
+  // 通用:解析一组 SSE 行(多行字符串)中的 data: 字段
+  const processLines = (text) => {
+    const lines = text.split('\n')
+    for (const line of lines) {
+      const result = parseSseLine(line, onEvent)
+      if (result === 'DONE') return true
+      if (result === true) emittedUsefulEvent = true
+    }
+    return false
+  }
+
   while (!done) {
     const { value, done: doneReading } = await reader.read()
     done = doneReading
@@ -145,82 +235,14 @@ export const fetchAgentStream = async (sessionId, prompt, onEvent) => {
       sseBuffer = events.pop() || ''
 
       for (const evt of events) {
-        const lines = evt.split('\n')
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue
-
-          const dataStr = line.slice(6).trim()
-          if (!dataStr) continue
-          if (dataStr === '[DONE]') return
-
-          try {
-            const dataObj = JSON.parse(dataStr)
-            if (dataObj.trace) {
-              emittedUsefulEvent = true
-              onEvent('trace', dataObj.trace)
-            }
-            else if (dataObj.tool_result) {
-              emittedUsefulEvent = true
-              onEvent('tool_result', dataObj.tool_result)
-            }
-            else if (dataObj.reasoning === true && Object.prototype.hasOwnProperty.call(dataObj, 'content')) {
-              // 思维链不作为主回答渲染，避免打乱 Trace/Answer 顺序
-            }
-            else if (Object.prototype.hasOwnProperty.call(dataObj, 'content')) {
-              emittedUsefulEvent = true
-              onEvent('text', dataObj.content)
-            }
-            else if (dataObj.status) {
-              onEvent('status', dataObj.status)
-            }
-            else if (dataObj.metrics) {
-              onEvent('metrics', dataObj.metrics)
-            }
-            else if (dataObj.error) {
-              emittedUsefulEvent = true
-              onEvent('error', dataObj.error)
-            }
-          } catch (e) {}
-        }
+        if (processLines(evt)) return
       }
     }
   }
 
+  // 收尾:处理可能残留的 buffer(没有 \n\n 结尾的最后一条事件)
   if (sseBuffer.trim()) {
-    const lines = sseBuffer.split('\n')
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue
-      const dataStr = line.slice(6).trim()
-      if (!dataStr || dataStr === '[DONE]') continue
-      try {
-        const dataObj = JSON.parse(dataStr)
-        if (dataObj.trace) {
-          emittedUsefulEvent = true
-          onEvent('trace', dataObj.trace)
-        }
-        else if (dataObj.tool_result) {
-          emittedUsefulEvent = true
-          onEvent('tool_result', dataObj.tool_result)
-        }
-        else if (dataObj.reasoning === true && Object.prototype.hasOwnProperty.call(dataObj, 'content')) {
-          // 思维链不作为主回答渲染，避免打乱 Trace/Answer 顺序
-        }
-        else if (Object.prototype.hasOwnProperty.call(dataObj, 'content')) {
-          emittedUsefulEvent = true
-          onEvent('text', dataObj.content)
-        }
-        else if (dataObj.status) {
-          onEvent('status', dataObj.status)
-        }
-        else if (dataObj.metrics) {
-          onEvent('metrics', dataObj.metrics)
-        }
-        else if (dataObj.error) {
-          emittedUsefulEvent = true
-          onEvent('error', dataObj.error)
-        }
-      } catch (e) {}
-    }
+    processLines(sseBuffer)
   }
 
   if (!emittedUsefulEvent) {

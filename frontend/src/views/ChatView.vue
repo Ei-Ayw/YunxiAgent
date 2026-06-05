@@ -1,6 +1,5 @@
 <script setup>
-import { ref, watch, nextTick, onMounted } from 'vue'
-import { Monitor, Loading } from '@element-plus/icons-vue'
+import { ref, watch, nextTick } from 'vue'
 import { useChatStore } from '../stores/chatStore'
 import { useUserStore } from '../stores/userStore'
 import MessageBubble from '../components/chat/MessageBubble.vue'
@@ -36,9 +35,12 @@ watch(
 )
 
 const scrollToBottom = () => {
-  setTimeout(() => {
-    if (scrollbarRef.value) scrollbarRef.value.setScrollTop(999999)
-  }, 50)
+  // 双 rAF: 第一帧触发 DOM 更新,第二帧确保 layout 完成后再滚到底
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      if (scrollbarRef.value) scrollbarRef.value.setScrollTop(999999)
+    })
+  })
 }
 
 const quickStarts = [
@@ -83,6 +85,7 @@ const quickStarts = [
                     v-for="q in quickStarts"
                     :key="q.label"
                     class="quick-chip"
+                    :aria-label="`快捷提问: ${q.label}`"
                     @click="userInput = q.prompt"
                   >{{ q.label }}</button>
                 </div>
@@ -128,6 +131,7 @@ const quickStarts = [
                 class="send-btn"
                 :class="{ loading: chatStore.isLoading, active: userInput.trim() }"
                 :disabled="chatStore.isLoading"
+                aria-label="发送消息"
                 @click="handleSend"
               >
                 <svg v-if="!chatStore.isLoading" width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -284,7 +288,6 @@ const quickStarts = [
   font-weight: 400;
   cursor: pointer;
   transition: all 0.18s ease;
-  outline: none;
   letter-spacing: -0.01em;
 }
 
@@ -294,6 +297,11 @@ const quickStarts = [
   background: var(--accent-light);
   transform: translateY(-1px);
   box-shadow: var(--shadow-sm);
+}
+
+.quick-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* Footer */
@@ -366,8 +374,12 @@ const quickStarts = [
   justify-content: center;
   cursor: pointer;
   transition: all 0.18s ease;
-  outline: none;
   flex-shrink: 0;
+}
+
+.send-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .send-btn.active {
