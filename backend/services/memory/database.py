@@ -118,14 +118,17 @@ class Database:
             """CREATE TABLE IF NOT EXISTS message_feedback (
                 id SERIAL PRIMARY KEY,
                 session_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
                 message_id INTEGER,
                 trace_id TEXT,
                 rating TEXT NOT NULL,
                 comment TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                CONSTRAINT uq_feedback_unique UNIQUE (session_id, message_id, user_id, rating)
             )""",
             """CREATE INDEX IF NOT EXISTS idx_feedback_session ON message_feedback (session_id)""",
-            """CREATE INDEX IF NOT EXISTS idx_feedback_trace ON message_feedback (trace_id)""",
+            """CREATE INDEX IF NOT EXISTS idx_feedback_user ON message_feedback (user_id)""",
+            """CREATE INDEX IF NOT EXISTS idx_feedback_trace ON message_feedback (trace_id) WHERE trace_id IS NOT NULL""",
         ]
         
         async with self.engine.begin() as conn:
@@ -137,6 +140,107 @@ class Database:
         """关闭引擎"""
         await self.engine.dispose()
         logger.info("数据库连接池已销毁")
+
+    # -----------------------------------------------------------------------
+    # 安全/所有权相关:防止越权访问他人 session
+    # -----------------------------------------------------------------------
+    async def get_session_owner(self, session_id: str) -> Optional[str]:
+        """
+        [异步] 读取 session 的归属 user_id。
+        找不到时返回 None,调用方需自行处理 404 / 鉴权失败。
+        """
+        row = await self.fetch_one(
+            "SELECT user_id FROM sessions WHERE id = :sid",
+            {"sid": session_id},
+        )
+        return row["user_id"] if row else None
+
+    async def verify_session_owner(self, session_id: str, user_id: str) -> None:
+        """
+        [异步] 校验 session 是否归属于传入 user_id。
+        - session 不存在 -> 抛 PermissionError (避免泄漏存在性)
+        - 归属不匹配 -> 抛 PermissionError
+        - 通过 -> 静默返回
+
+        使用 SQLAlchemy text() 绑参,防止 SQL 注入。
+        """
+        owner = await self.get_session_owner(session_id)
+        if owner is None:
+            # 防止枚举:对不存在的 session 同样报权限错
+            raise PermissionError(f"session 不存在或无权访问: {session_id[:8]}")
+        if owner != user_id:
+            logger.warning(
+                f"owner 校验失败: session={session_id[:8]} 期望={user_id} 实际={owner}"
+            )
+            raise PermissionError(f"session 不存在或无权访问: {session_id[:8]}")
+
+    async def get_messages_for_user(
+        self, session_id: str, user_id: str
+    ) -> List[Dict[str, Any]]:
+        """
+        [异步] 获取属于 user_id 的 session 下的所有消息。
+        先做 owner 校验,再带 user_id 维度查询双重保险。
+        """
+        await self.verify_session_owner(session_id, user_id)
+        return await self.fetch_all(
+            """
+            SELECT role, content, tool_calls, tool_call_id, name, created_at
+            FROM messages
+            WHERE session_id = :sid
+              AND session_id IN (SELECT id FROM sessions WHERE user_id = :uid)
+            ORDER BY id ASC
+            """,
+            {"sid": session_id, "uid": user_id},
+        )
+
+    async def clear_session_for_user(self, session_id: str, user_id: str) -> None:
+        """
+        [异步] 删除归属于 user_id 的 session 及其消息。
+        先做 owner 校验,再带 user_id 维度 DELETE 双重保险。
+        """
+        await self.verify_session_owner(session_id, user_id)
+        await self.execute(
+            """
+            DELETE FROM messages
+            WHERE session_id = :sid
+              AND session_id IN (SELECT id FROM sessions WHERE user_id = :uid)
+            """,
+            {"sid": session_id, "uid": user_id},
+        )
+        await self.execute(
+            "DELETE FROM sessions WHERE id = :sid AND user_id = :uid",
+            {"sid": session_id, "uid": user_id},
+        )
+
+    async def add_message_for_user(
+        self,
+        session_id: str,
+        user_id: str,
+        role: str,
+        content: Optional[str],
+        tool_calls: Optional[str] = None,
+    ) -> None:
+        """
+        [异步] 在已校验 owner 的前提下写入消息。
+        若 session 不归属 user_id 则直接 raise PermissionError。
+        """
+        await self.verify_session_owner(session_id, user_id)
+        await self.execute(
+            """
+            INSERT INTO messages (session_id, role, content, tool_calls)
+            VALUES (:sid, :role, :content, :tc)
+            """,
+            {
+                "sid": session_id,
+                "role": role,
+                "content": content,
+                "tc": tool_calls,
+            },
+        )
+        await self.execute(
+            "UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = :sid",
+            {"sid": session_id},
+        )
 
 
 # 全局单例

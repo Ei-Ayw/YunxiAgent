@@ -13,6 +13,7 @@ import {
   getSessionMessages,
   deleteSession,
   submitFeedback,
+  getSessionFeedback,
 } from '../api/agent.js'
 import { useUserStore, STORAGE_KEYS } from './userStore.js'
 
@@ -244,6 +245,8 @@ export const useChatStore = defineStore('chat', {
     currentRating: null,
     /** 已加载过会话列表的用户 id(防重复初始化) */
     loadedForUser: '',
+    /** P0-E: 当前正在进行的流式请求的 AbortController */
+    currentAbortController: null,
   }),
 
   getters: {

@@ -28,8 +28,9 @@ const handleDelete = (id) => {
     .catch(() => {
       // 用户取消，不做处理
     })
+}
 
-const handleDelete = (id) => chatStore.removeSession(id)
+// P3-7: 键盘可达性 - 监听 Enter / Space 切换会话
 const handleKeyActivate = (e, id) => {
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault()

@@ -170,8 +170,17 @@ export const getSessionFeedback = async (sessionId) => {
  * 返回值: 若该行触发了"有用事件"(text / trace / tool_result / langfuse / error),
  *        返回 true,让调用方更新 emittedUsefulEvent 闭包变量。
  * 若为 [DONE] 哨兵,返回 'DONE',让调用方提前终止。
+ *
+ * @param {string} line      - 单行 SSE 文本
+ * @param {(type, payload) => void} onEvent - 事件回调
+ * @param {object} [ctx]     - 上下文 { eventType }  来自当前 SSE event 的 event: 字段
  */
-const parseSseLine = (line, onEvent) => {
+const parseSseLine = (line, onEvent, ctx = {}) => {
+  // P0-G: 支持 SSE event: 字段, 优先用它决定 type, 缺失时 fallback 到 JSON payload 字段
+  if (line.startsWith('event: ')) {
+    ctx.eventType = line.slice(7).trim()
+    return false
+  }
   if (!line.startsWith('data: ')) return false
   const dataStr = line.slice(6).trim()
   if (!dataStr) return false
@@ -181,9 +190,43 @@ const parseSseLine = (line, onEvent) => {
   try {
     dataObj = JSON.parse(dataStr)
   } catch (e) {
+    // P0-I: JSON 解析失败不再静默,便于排查后端推送格式问题
+    console.warn('[SSE] JSON parse failed:', line, e)
     return false
   }
 
+  // P0-G: 优先使用 SSE event: 字段决定 type
+  const et = (ctx.eventType || '').toLowerCase()
+  if (et === 'text' && Object.prototype.hasOwnProperty.call(dataObj, 'content')) {
+    onEvent('text', dataObj.content)
+    return true
+  }
+  if (et === 'trace' && dataObj.trace) {
+    onEvent('trace', dataObj.trace)
+    return true
+  }
+  if (et === 'tool_result' && dataObj.tool_result) {
+    onEvent('tool_result', dataObj.tool_result)
+    return true
+  }
+  if (et === 'status' && dataObj.status) {
+    onEvent('status', dataObj.status)
+    return false
+  }
+  if (et === 'metrics' && dataObj.metrics) {
+    onEvent('metrics', dataObj.metrics)
+    return false
+  }
+  if (et === 'langfuse' && dataObj.langfuse && dataObj.langfuse.trace_id) {
+    onEvent('langfuse', dataObj.langfuse)
+    return true
+  }
+  if (et === 'error' && dataObj.error) {
+    onEvent('error', dataObj.error)
+    return true
+  }
+
+  // Fallback: 没有 event: 字段时,按 JSON payload 字段推断
   if (dataObj.trace) {
     onEvent('trace', dataObj.trace)
     return true
@@ -219,7 +262,10 @@ const parseSseLine = (line, onEvent) => {
   return false
 }
 
-export const fetchAgentStream = async (sessionId, prompt, onEvent) => {
+/**
+ * P0-E: 第四个参数支持 AbortSignal,可在外部中止流式请求
+ */
+export const fetchAgentStream = async (sessionId, prompt, onEvent, signal) => {
   const response = await fetch(`${API_BASE_URL}/chat/stream`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -228,6 +274,7 @@ export const fetchAgentStream = async (sessionId, prompt, onEvent) => {
       prompt: prompt,
       model: 'glm-4-flash',
     }),
+    signal,
   })
 
   if (!response.ok) throw new Error(`请求失败，HTTP 状态码: ${response.status}`)
@@ -240,10 +287,12 @@ export const fetchAgentStream = async (sessionId, prompt, onEvent) => {
   let emittedUsefulEvent = false
 
   // 通用:解析一组 SSE 行(多行字符串)中的 data: 字段
+  // P0-G: 把 event: 字段作为 ctx 透传到 parseSseLine
   const processLines = (text) => {
     const lines = text.split('\n')
+    const ctx = {}
     for (const line of lines) {
-      const result = parseSseLine(line, onEvent)
+      const result = parseSseLine(line, onEvent, ctx)
       if (result === 'DONE') return true
       if (result === true) emittedUsefulEvent = true
     }
