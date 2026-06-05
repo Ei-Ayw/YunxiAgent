@@ -1,0 +1,39 @@
+# P1-AA2 / AA8: pyproject.toml — ruff + pytest 配置
+# 后端依赖通过 backend/requirements.txt 管理(简洁),
+# 工具链配置放这里,统一根目录入口。
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = [".venv", "data", "dist", "node_modules"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # bugbear
+    "UP",  # pyupgrade
+    "N",   # pep8-naming
+    "C4",  # comprehensions
+]
+ignore = [
+    "E501",  # line-too-long (handled by formatter)
+    "B008",  # function call in default argument (FastAPI Depends 模式)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["N802"]  # 测试里允许非 snake_case
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+asyncio_mode = "auto"
+addopts = "-v --tb=short --strict-markers"
+markers = [
+    "integration: 集成测试(需要 DB / Redis)",
+    "slow: 慢测试(>5s)",
+]

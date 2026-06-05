@@ -1,0 +1,28 @@
+# P1-AA2: pre-commit hooks
+# 安装: pip install pre-commit && pre-commit install
+# 手动跑全部: pre-commit run --all-files
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.6.9
+    hooks:
+      - id: ruff
+        args: [--fix, --exit-non-zero-on-fix]
+        files: '^backend/.*\.py$'
+      - id: ruff-format
+        files: '^backend/.*\.py$'
+
+  - repo: https://github.com/pre-commit/mirrors-prettier
+    rev: v4.0.0
+    hooks:
+      - id: prettier
+        files: '\.(vue|js|ts|json|css|md)$'
+        exclude: ^frontend/dist/|^frontend/node_modules/
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=500]

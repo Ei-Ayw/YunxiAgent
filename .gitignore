@@ -13,7 +13,7 @@ build/
 *.egg
 venv/
 .venv/
-docs/
+# docs/ 不再忽略 — 架构文档等需要入库
 # 环境变量（含敏感信息，禁止提交）
 .env
 .env.local
