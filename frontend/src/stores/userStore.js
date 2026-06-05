@@ -7,6 +7,14 @@
 import { defineStore } from 'pinia'
 import { listUsers, createUser, getUserProfile, updateUserProfile, uploadAvatar } from '../api/agent.js'
 
+/**
+ * localStorage 键名集中管理。改动前请确认旧值无用户数据。
+ */
+export const STORAGE_KEYS = {
+  userId: 'yunxi_user_id',
+  traceExpanded: 'yunxi_trace_expanded_v1',
+}
+
 export const useUserStore = defineStore('user', {
   state: () => ({
     currentUser: null,
@@ -26,7 +34,7 @@ export const useUserStore = defineStore('user', {
      */
     async init() {
       await this.loadUserList()
-      const savedUserId = localStorage.getItem('yunxi_user_id')
+      const savedUserId = localStorage.getItem(STORAGE_KEYS.userId)
       if (savedUserId) {
         const found = this.userList.find(u => u.id === savedUserId)
         if (found) {
@@ -48,7 +56,7 @@ export const useUserStore = defineStore('user', {
 
     async switchUser(user) {
       this.currentUser = user
-      localStorage.setItem('yunxi_user_id', user.id)
+      localStorage.setItem(STORAGE_KEYS.userId, user.id)
       // 触发 chatStore 刷新 (在组件中通过 watch 实现)
     },
 

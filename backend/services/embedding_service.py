@@ -6,6 +6,7 @@ Stage B 优化: 引入 Redis 全局缓存 (B-6)。
 """
 import asyncio
 import hashlib
+import time
 from typing import List, Optional
 
 from zhipuai import ZhipuAI
@@ -13,6 +14,12 @@ from zhipuai.core._errors import APIReachLimitError
 
 from backend.core.config import settings
 from backend.core.logger import logger
+from backend.core.langfuse import (
+    langfuse_generation,
+    langfuse_span,
+    record_llm_call,
+    estimate_tokens,
+)
 from backend.services.cache_service import global_cache
 
 
@@ -103,22 +110,58 @@ class EmbeddingService:
         if final_miss_hashes:
             miss_texts = [unique_map[h] for h in final_miss_hashes]
             logger.info(f"API 批量调用: 正在请求 {len(miss_texts)} 段文本的向量")
-            
-            async with self._semaphore:
-                def _call_batch():
-                    return self.client.embeddings.create(model=self.model, input=miss_texts)
-                try:
-                    resp = await asyncio.to_thread(_call_batch)
-                except APIReachLimitError as e:
-                    logger.warning(f"Embedding 批量调用降级: {e}")
-                    resp = None
 
-                if resp and resp.data:
-                    for h, data_item in zip(final_miss_hashes, resp.data):
-                        vec = data_item.embedding
-                        results_map[h] = vec
-                        self._l1_cache[h] = vec
-                        await global_cache.set_embedding(unique_map[h], vec, text_hash=h)
+            async with self._semaphore:
+                # 批量嵌入也包一个 embedding 观测
+                emb_batch_cm = langfuse_generation(
+                    "embedding.batch",
+                    model=self.model,
+                    input={"text_count": len(miss_texts), "total_chars": sum(len(t) for t in miss_texts)},
+                    metadata={"embedding.batch_size": len(miss_texts)},
+                    as_type="embedding",
+                )
+                emb_batch = emb_batch_cm.__enter__()
+                try:
+                    def _call_batch():
+                        return self.client.embeddings.create(model=self.model, input=miss_texts)
+                    try:
+                        start_ts = time.perf_counter()
+                        resp = await asyncio.to_thread(_call_batch)
+                        total_s = time.perf_counter() - start_ts
+                    except APIReachLimitError as e:
+                        emb_batch.set_level(level="WARNING", status_message=f"reach limit: {e}")
+                        logger.warning(f"Embedding 批量调用降级: {e}")
+                        resp = None
+
+                    if resp and resp.data:
+                        usage = getattr(resp, "usage", None)
+                        total_pt = int(getattr(usage, "prompt_tokens", 0) or 0) if usage else sum(estimate_tokens(t) for t in miss_texts)
+                        emb_batch.set_metadata(embedding_batch_returned=len(resp.data), embedding_duration_ms=int(total_s * 1000))
+                        emb_batch.set_usage(prompt_tokens=total_pt, completion_tokens=0)
+                        emb_batch.end(output={"returned": len(resp.data), "duration_ms": int(total_s * 1000)})
+                        try:
+                            record_llm_call(
+                                model=self.model,
+                                prompt_tokens=total_pt,
+                                completion_tokens=0,
+                                first_token_s=0.0,
+                                total_s=total_s,
+                                status="success",
+                            )
+                        except Exception:
+                            pass
+                        for h, data_item in zip(final_miss_hashes, resp.data):
+                            vec = data_item.embedding
+                            results_map[h] = vec
+                            self._l1_cache[h] = vec
+                            await global_cache.set_embedding(unique_map[h], vec, text_hash=h)
+                    else:
+                        emb_batch.end()
+                finally:
+                    try:
+                        emb_batch_cm.__exit__(None, None, None)
+                    except Exception:
+                        pass
 
         # 5. 按原始顺序组装结果
         return [results_map.get(h) for h in text_hashes]
@@ -127,13 +170,58 @@ class EmbeddingService:
         async with self._semaphore:
             for i in range(retries):
                 try:
-                    def _call(): return self.client.embeddings.create(model=self.model, input=text)
-                    response = await asyncio.to_thread(_call)
+                    # 包一个 embedding 类型的 generation 观测
+                    emb_gen = langfuse_generation(
+                        "embedding.call",
+                        model=self.model,
+                        input={"text_chars": len(text)},
+                        metadata={"embedding.text_hash": text_hash, "embedding.attempt": i + 1},
+                        as_type="embedding",
+                    )
+                    emb_span = emb_gen.__enter__()
+                    try:
+                        def _call(): return self.client.embeddings.create(model=self.model, input=text)
+                        start_ts = time.perf_counter()
+                        response = await asyncio.to_thread(_call)
+                        total_s = time.perf_counter() - start_ts
+                    except APIReachLimitError as e:
+                        emb_span.set_level(level="WARNING", status_message=f"reach limit: {e}")
+                        emb_span.end()
+                        logger.warning(f"Embedding 调用降级: {e}")
+                        return None
+                    except Exception as e:
+                        if i == retries - 1:
+                            emb_span.set_level(level="ERROR", status_message=str(e)[:500])
+                            emb_span.end()
+                            raise
+                        emb_span.set_level(level="WARNING", status_message=str(e)[:500])
+                        emb_span.end()
+                        await asyncio.sleep(2 ** i)
+                        continue
+
                     if response and response.data:
                         vec = response.data[0].embedding
+                        usage = getattr(response, "usage", None)
+                        pt = int(getattr(usage, "prompt_tokens", 0) or estimate_tokens(text)) if usage else estimate_tokens(text)
+                        emb_span.set_metadata(embedding_dim=len(vec), embedding_duration_ms=int(total_s * 1000))
+                        emb_span.set_usage(prompt_tokens=pt, completion_tokens=0)
+                        emb_span.end(output={"dim": len(vec), "duration_ms": int(total_s * 1000)})
+                        # 上报 cost（embedding 通常 output=0,cost 在 input)
+                        try:
+                            record_llm_call(
+                                model=self.model,
+                                prompt_tokens=pt,
+                                completion_tokens=0,
+                                first_token_s=0.0,
+                                total_s=total_s,
+                                status="success",
+                            )
+                        except Exception:
+                            pass
                         self._l1_cache[text_hash] = vec
                         await global_cache.set_embedding(text, vec, text_hash=text_hash)
                         return vec
+                    emb_span.end()
                 except APIReachLimitError as e:
                     logger.warning(f"Embedding 调用降级: {e}")
                     return None

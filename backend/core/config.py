@@ -5,6 +5,7 @@
 加载运行时配置项（API Key、模型名称等），供整个后端服务统一引用。
 """
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import AliasChoices, Field
 from pathlib import Path
 
 # 获取项目根目录（当前文件位于 yunxiAgent/backend/core/config.py，向上三级即根目录）
@@ -69,6 +70,8 @@ class Settings(BaseSettings):
 
     # 向量化与 Embedding 配置
     EMBEDDING_MODEL: str = "embedding-3"  # 智谱 Embedding 模型
+    # 智谱 LLM HTTP 超时（秒），给 4096 tokens 流留余量
+    ZHIPU_LLM_TIMEOUT_SEC: int = 60
 
     # Elasticsearch 配置
     ES_URL: str = "http://localhost:9200"
@@ -104,11 +107,23 @@ class Settings(BaseSettings):
 
     # Langfuse LLM 可观测性（Cloud SaaS）
     # 三个变量全部设置时启用；任一缺失则进入 no-op 模式
+    # LANGFUSE_HOST 兼容旧命名；LANGFUSE_BASE_URL 为新标准命名
     LANGFUSE_PUBLIC_KEY: str = ""
     LANGFUSE_SECRET_KEY: str = ""
-    LANGFUSE_HOST: str = "https://cloud.langfuse.com"
+    LANGFUSE_HOST: str = Field(
+        default="https://cloud.langfuse.com",
+        validation_alias=AliasChoices("LANGFUSE_BASE_URL", "LANGFUSE_HOST"),
+    )
     LANGFUSE_SERVICE_NAME: str = "yunxi-agent"
     LANGFUSE_ENVIRONMENT: str = "dev"
+    # 部署版本：优先读 LANGFUSE_RELEASE env；fallback 到 git short SHA
+    LANGFUSE_RELEASE: str = ""
+    # trace 采样率 0.0~1.0；1.0 = 全量
+    LANGFUSE_SAMPLE_RATE: float = 1.0
+    # 是否在 client 层启用 PII 脱敏
+    LANGFUSE_MASK_PII: bool = True
+    # 成本货币换算：1 USD = ? CNY（Langfuse 假设 USD，我们用 ¥ 算的 cost 要除以这个）
+    USD_CNY_RATE: float = 7.2
 
     # 历史记忆检索配置
     MEMORY_CHUNK_SIZE: int = 512          # 文本分块大小 (tokens)

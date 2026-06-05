@@ -2,7 +2,6 @@
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useChatStore } from '../../stores/chatStore'
 import { useUserStore } from '../../stores/userStore'
-import { Plus, ChatLineRound, Delete } from '@element-plus/icons-vue'
 import UserSwitcher from './UserSwitcher.vue'
 import SettingsDrawer from './SettingsDrawer.vue'
 
@@ -29,6 +28,13 @@ const handleDelete = (id) => {
     .catch(() => {
       // 用户取消，不做处理
     })
+
+const handleDelete = (id) => chatStore.removeSession(id)
+const handleKeyActivate = (e, id) => {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault()
+    handleSwitch(id)
+  }
 }
 </script>
 
@@ -42,7 +48,7 @@ const handleDelete = (id) => {
     <!-- New chat -->
     <div class="sidebar-action">
       <button class="new-chat-btn" @click="chatStore.newSession">
-        <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
           <path d="M7 1V13M1 7H13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
         </svg>
         新对话
@@ -57,15 +63,20 @@ const handleDelete = (id) => {
         :key="item.id"
         class="session-item"
         :class="{ active: chatStore.currentSessionId === item.id }"
+        role="button"
+        tabindex="0"
+        :aria-label="`切换到会话 ${item.title || '新会话'}`"
         @click="handleSwitch(item.id)"
+        @keydown.enter="handleKeyActivate($event, item.id)"
+        @keydown.space.prevent="handleKeyActivate($event, item.id)"
       >
         <div class="session-dot" :class="{ active: chatStore.currentSessionId === item.id }"></div>
         <div class="session-text">
           <span class="session-name">{{ item.title || '新会话' }}</span>
           <span class="session-time">{{ item.updated_at?.split(' ')[1] }}</span>
         </div>
-        <button class="delete-btn" @click.stop="handleDelete(item.id)">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+        <button class="delete-btn" aria-label="删除会话" @click.stop="handleDelete(item.id)">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
             <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
           </svg>
         </button>
@@ -75,8 +86,8 @@ const handleDelete = (id) => {
     <!-- Footer -->
     <div class="sidebar-footer">
       <UserSwitcher />
-      <button class="settings-btn" @click="userStore.toggleSettings">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <button class="settings-btn" aria-label="打开设置" @click="userStore.toggleSettings">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <circle cx="8" cy="8" r="2.5" stroke="currentColor" stroke-width="1.5"/>
           <path d="M8 1.5V3M8 13V14.5M1.5 8H3M13 8H14.5M3.4 3.4L4.4 4.4M11.6 11.6L12.6 12.6M3.4 12.6L4.4 11.6M11.6 4.4L12.6 3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
         </svg>
@@ -140,6 +151,11 @@ const handleDelete = (id) => {
   box-shadow: var(--shadow-sm);
 }
 
+.new-chat-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* Session list */
 .session-list {
   flex: 1;
@@ -169,6 +185,10 @@ const handleDelete = (id) => {
 
 .session-item:hover { background: rgba(0, 0, 0, 0.04); }
 .session-item.active { background: rgba(0, 113, 227, 0.06); }
+.session-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
 .session-dot {
   width: 6px;
@@ -231,6 +251,12 @@ const handleDelete = (id) => {
   color: var(--brand-danger);
 }
 
+.delete-btn:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 /* Footer */
 .sidebar-footer {
   padding: 14px 16px;
@@ -260,5 +286,10 @@ const handleDelete = (id) => {
   border-color: var(--border-strong);
   color: var(--text-primary);
   background: var(--bg-secondary);
+}
+
+.settings-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 </style>

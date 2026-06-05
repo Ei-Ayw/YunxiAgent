@@ -151,13 +151,14 @@ def create_budget_for_model(model: str = None) -> TokenBudget:
         )
     else:
         # 大窗口模型 (>16K)：按比例放大，给予更多会话和检索空间
+        # 各层仍以 settings.TOKEN_* 为基线 + 大窗口上界,避免硬编码与配置漂移
         budget = TokenBudget(
             total_window=window,
-            max_output=4096,
-            system_prompt=2000,
-            user_memory=800,
-            recent_turns=min(window // 4, 32000),      # 最多 25% 给近期会话
-            current_input=2000,
+            max_output=min(settings.TOKEN_MAX_OUTPUT, 4096),
+            system_prompt=min(settings.TOKEN_SYSTEM_PROMPT, 2000),
+            user_memory=min(settings.TOKEN_USER_MEMORY, 800),
+            recent_turns=min(window // 4, settings.TOKEN_RECENT_TURNS),  # 最多 25% 给近期会话
+            current_input=settings.TOKEN_CURRENT_INPUT,
         )
 
     logger.info(f"Token 预算已创建: {budget.summary()}")

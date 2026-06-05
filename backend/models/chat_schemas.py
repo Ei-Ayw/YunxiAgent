@@ -45,3 +45,18 @@ class SessionSchema(BaseModel):
     title: str = "新会话"
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+
+
+class FeedbackRequest(BaseModel):
+    """用户对助手消息的反馈(👍/👎)"""
+    rating: str = Field(..., description="up | down | 1-5", pattern=r"^(up|down|[1-5])$")
+    trace_id: Optional[str] = Field(None, description="Langfuse trace_id,用于上报 score")
+    message_id: Optional[int] = Field(None, description="对应 messages 表 id")
+    comment: Optional[str] = Field(None, max_length=1000)
+
+
+class FeedbackResponse(BaseModel):
+    """反馈接收结果"""
+    status: str
+    trace_id: Optional[str] = None
+    score_uploaded: bool = False

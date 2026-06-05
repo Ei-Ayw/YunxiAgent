@@ -13,11 +13,15 @@ from backend.models.chat_schemas import (
     ChatPromptRequest,
     SessionResponse,
     SessionSchema,
-    MessageSchema
+    MessageSchema,
+    FeedbackRequest,
+    FeedbackResponse,
 )
 from backend.services.agent_orchestrator import AgentOrchestrator
 from backend.services.memory.memory_manager import MemoryManager
+from backend.services.memory.database import db
 from backend.api.dependencies import get_agent_orchestrator, get_memory_manager
+from backend.core.langfuse import score_current_trace, is_enabled
 from backend.core.logger import logger
 
 router = APIRouter()
@@ -116,3 +120,68 @@ async def chat_stream(
                 pending_next.cancel()
 
     return StreamingResponse(sse_generator(), media_type="text/event-stream")
+
+
+@router.post(
+    "/session/{session_id}/feedback",
+    response_model=FeedbackResponse,
+    summary="提交用户对助手回复的反馈(👍/👎/1-5 星),同步上报 Langfuse score",
+)
+async def submit_feedback(
+    session_id: str,
+    payload: FeedbackRequest,
+):
+    """
+    - 持久化到 PG message_feedback 表(便于后续分析)
+    - 若 trace_id 存在,调用 langfuse.create_score(name="user_rating", data_type=BOOLEAN/NUMERIC)
+    """
+    # 1. 落库
+    try:
+        await db.execute(
+            """
+            INSERT INTO message_feedback (session_id, message_id, trace_id, rating, comment)
+            VALUES (:session_id, :message_id, :trace_id, :rating, :comment)
+            """,
+            {
+                "session_id": session_id,
+                "message_id": payload.message_id,
+                "trace_id": payload.trace_id,
+                "rating": payload.rating,
+                "comment": payload.comment,
+            },
+        )
+    except Exception as e:
+        logger.error(f"feedback 落库失败: {e}")
+        return FeedbackResponse(status="error", trace_id=payload.trace_id, score_uploaded=False)
+
+    # 2. 上报 Langfuse score
+    score_uploaded = False
+    if payload.trace_id and is_enabled():
+        try:
+            if payload.rating in ("up", "down"):
+                # BOOLEAN score
+                score_current_trace(
+                    name="user_thumbs",
+                    value=1.0 if payload.rating == "up" else 0.0,
+                    data_type="BOOLEAN",
+                    comment=payload.comment,
+                    trace_id=payload.trace_id,
+                )
+            else:
+                # 1-5 NUMERIC
+                score_current_trace(
+                    name="user_rating",
+                    value=float(payload.rating),
+                    data_type="NUMERIC",
+                    comment=payload.comment,
+                    trace_id=payload.trace_id,
+                )
+            score_uploaded = True
+        except Exception as e:
+            logger.warning(f"feedback 上报 Langfuse 失败: {e}")
+
+    return FeedbackResponse(
+        status="ok",
+        trace_id=payload.trace_id,
+        score_uploaded=score_uploaded,
+    )

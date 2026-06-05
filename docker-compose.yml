@@ -11,7 +11,7 @@
 # 可观测性: LLM 链路追踪走 Langfuse Cloud SaaS（见 backend/core/langfuse.py），
 #          无需在 compose 中部署任何 tracing/metrics/logging 容器。
 #
-# 数据卷统一挂载到 D:/dockervolume/<service> 物理路径，方便备份与清理。
+# 数据卷统一挂载到 /Users/apple/dockervolume/<service> 物理路径，方便备份与清理。
 # 停止: docker compose down
 
 services:
@@ -35,7 +35,7 @@ services:
       - "9200:9200"
       - "9300:9300"
     volumes:
-      - D:/dockervolume/elasticsearch:/usr/share/elasticsearch/data
+      - /Users/apple/dockervolume/elasticsearch:/usr/share/elasticsearch/data
     ulimits:
       memlock:
         soft: -1
@@ -57,7 +57,7 @@ services:
     ports:
       - "16379:6379"   # 宿主 16379 → 容器 6379（避免与本机 redis-server.exe 冲突）
     volumes:
-      - D:/dockervolume/redis:/data
+      - /Users/apple/dockervolume/redis:/data
     command: redis-server --save 60 1 --loglevel warning --appendonly yes
     restart: unless-stopped
 
@@ -74,7 +74,7 @@ services:
     ports:
       - "15432:5432"   # 宿主 15432 → 容器 5432（避免与本机 postgres.exe 冲突）
     volumes:
-      - D:/dockervolume/postgres:/var/lib/postgresql/data
+      - /Users/apple/dockervolume/postgres:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U yunxi -d yunxi_agent"]
       interval: 10s
@@ -90,7 +90,7 @@ services:
   #   bitnami 镜像仓库 403，apache 官方镜像在 USTC mirror 可拉。
   #   apache/kafka 环境变量去掉 CFG_ 前缀；log dir 换到 /var/lib/kafka/data。
   #   首次启动若旧 bitnami 卷存在 meta.properties，需要清空
-  #   D:/dockervolume/kafka 目录 (CLUSTER_ID 会不一致导致启动失败)。
+  #   /Users/apple/dockervolume/kafka 目录 (CLUSTER_ID 会不一致导致启动失败)。
   # ================================================================
   kafka:
     image: apache/kafka:3.7.1
@@ -114,7 +114,7 @@ services:
       - KAFKA_LOG_DIRS=/var/lib/kafka/data
       - CLUSTER_ID=MkU3OEVBNTcwNTJENDM2Qk
     volumes:
-      - D:/dockervolume/kafka:/var/lib/kafka/data
+      - /Users/apple/dockervolume/kafka:/var/lib/kafka/data
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1"]
       interval: 30s
@@ -163,7 +163,7 @@ services:
       - "7001:7001"
       - "17001:17001"
     volumes:
-      - D:/dockervolume/redis-node-1:/data
+      - /Users/apple/dockervolume/redis-node-1:/data
     restart: unless-stopped
 
   redis-node-2:
@@ -185,7 +185,7 @@ services:
       - "7002:7002"
       - "17002:17002"
     volumes:
-      - D:/dockervolume/redis-node-2:/data
+      - /Users/apple/dockervolume/redis-node-2:/data
     restart: unless-stopped
 
   redis-node-3:
@@ -207,7 +207,7 @@ services:
       - "7003:7003"
       - "17003:17003"
     volumes:
-      - D:/dockervolume/redis-node-3:/data
+      - /Users/apple/dockervolume/redis-node-3:/data
     restart: unless-stopped
 
   redis-node-4:
@@ -229,7 +229,7 @@ services:
       - "7004:7004"
       - "17004:17004"
     volumes:
-      - D:/dockervolume/redis-node-4:/data
+      - /Users/apple/dockervolume/redis-node-4:/data
     restart: unless-stopped
 
   redis-node-5:
@@ -251,7 +251,7 @@ services:
       - "7005:7005"
       - "17005:17005"
     volumes:
-      - D:/dockervolume/redis-node-5:/data
+      - /Users/apple/dockervolume/redis-node-5:/data
     restart: unless-stopped
 
   redis-node-6:
@@ -273,7 +273,7 @@ services:
       - "7006:7006"
       - "17006:17006"
     volumes:
-      - D:/dockervolume/redis-node-6:/data
+      - /Users/apple/dockervolume/redis-node-6:/data
     restart: unless-stopped
 
   # 集群初始化 (一次性)：将 6 节点组成 3 主 3 从

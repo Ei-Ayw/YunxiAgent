@@ -114,7 +114,18 @@ class Database:
                 time_range TEXT,
                 message_count INTEGER,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )"""
+            )""",
+            """CREATE TABLE IF NOT EXISTS message_feedback (
+                id SERIAL PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                message_id INTEGER,
+                trace_id TEXT,
+                rating TEXT NOT NULL,
+                comment TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )""",
+            """CREATE INDEX IF NOT EXISTS idx_feedback_session ON message_feedback (session_id)""",
+            """CREATE INDEX IF NOT EXISTS idx_feedback_trace ON message_feedback (trace_id)""",
         ]
         
         async with self.engine.begin() as conn:

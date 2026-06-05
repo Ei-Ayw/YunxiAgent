@@ -7,12 +7,20 @@ C1 扩展：每次调用上报 Prometheus 指标（tokens / 花费 / 首 Token �
 """
 import asyncio
 import json
+import random
 import time
 from typing import AsyncGenerator, Dict, List, Any, Optional
 
 from zhipuai import ZhipuAI
+from zhipuai.core import APIReachLimitError, APIStatusError
+from backend.core.config import settings
 from backend.core.interfaces.base_llm import BaseLLMProvider
-from backend.core.langfuse import record_llm_call, estimate_tokens
+from backend.core.langfuse import (
+    estimate_tokens,
+    langfuse_span,
+    langfuse_generation,
+    is_enabled as _lf_enabled,
+)
 from backend.core.logger import logger
 
 
@@ -143,10 +151,12 @@ class ZhipuLLMProvider(BaseLLMProvider):
         初始化智谱 LLM 提供商。
         """
         # 设置默认超时，防止 API 无响应导致挂起
-        self.client = ZhipuAI(api_key=api_key, timeout=30)
+        # 读取 settings.ZHIPU_LLM_TIMEOUT_SEC（默认 60s），给 4096 tokens 流留余量
+        self._timeout_sec = getattr(settings, "ZHIPU_LLM_TIMEOUT_SEC", 60)
+        self.client = ZhipuAI(api_key=api_key, timeout=self._timeout_sec)
         self.default_model = default_model
         self._legacy_tools: List[Dict[str, Any]] = []
-        logger.info(f"智谱 LLM 提供商初始化完成，默认模型: {default_model}")
+        logger.info(f"智谱 LLM 提供商初始化完成，默认模型: {default_model}, 超时={self._timeout_sec}s")
 
     def bind_tools(self, tools: List[Dict[str, Any]]) -> None:
         """
@@ -215,138 +225,203 @@ class ZhipuLLMProvider(BaseLLMProvider):
         max_retries = 3
         retry_delay = 1.0
 
-        for attempt in range(max_retries):
-            try:
-                logger.info(f"[LLM] 发起请求 (尝试 {attempt+1}/{max_retries}): model={model}")
-                
-                def _get_response():
-                    return self.client.chat.completions.create(**params)
+        # 整个重试循环包成一个 chain span（继承 orchestrator 的 trace contextvars）
+        retry_cm = langfuse_span(
+            "llm.retry",
+            as_type="chain",
+            metadata={"llm.model": model, "llm.max_retries": max_retries},
+        )
+        retry_span = retry_cm.__enter__()
+        try:
+            for attempt in range(max_retries):
+                attempt_span_cm = langfuse_span(
+                    f"llm.attempt.{attempt+1}",
+                    as_type="chain",
+                    metadata={"llm.attempt": attempt + 1},
+                )
+                attempt_span = attempt_span_cm.__enter__()
+                try:
+                    logger.info(f"[LLM] 发起请求 (尝试 {attempt+1}/{max_retries}): model={model}")
 
-                logger.info(f"[LLM] 等待 API 建立连接...")
-                response = await asyncio.to_thread(_get_response)
-                logger.info(f"[LLM] API 连接已建立，开始接收流...")
+                    def _get_response():
+                        return self.client.chat.completions.create(**params)
 
-                tool_calls_buffer = {}
-                chunk_count = 0
+                    logger.info(f"[LLM] 等待 API 建立连接...")
+                    response = await asyncio.to_thread(_get_response)
+                    logger.info(f"[LLM] API 连接已建立，开始接收流...")
 
-                finish_reason = ""
+                    tool_calls_buffer = {}
+                    chunk_count = 0
 
-                for chunk in response:
-                    chunk_count += 1
-                    if chunk_count % 10 == 1:
-                        logger.info(f"[LLM] 已接收 {chunk_count} 个 chunks...")
+                    finish_reason = ""
 
-                    # 智谱 SDK 在最后一个 chunk 带 usage
-                    chunk_usage = getattr(chunk, "usage", None)
-                    if chunk_usage:
-                        usage_from_api = {
-                            "prompt_tokens": getattr(chunk_usage, "prompt_tokens", 0) or 0,
-                            "completion_tokens": getattr(chunk_usage, "completion_tokens", 0) or 0,
-                        }
+                    for chunk in response:
+                        chunk_count += 1
+                        if chunk_count % 10 == 1:
+                            logger.info(f"[LLM] 已接收 {chunk_count} 个 chunks...")
 
-                    if not chunk.choices:
+                        # 智谱 SDK 在最后一个 chunk 带 usage
+                        chunk_usage = getattr(chunk, "usage", None)
+                        if chunk_usage:
+                            pt = getattr(chunk_usage, "prompt_tokens", 0) or 0
+                            ct = getattr(chunk_usage, "completion_tokens", 0) or 0
+                            rt = getattr(chunk_usage, "reasoning_tokens", 0) or 0
+                            usage_from_api = {
+                                "prompt_tokens": pt,
+                                "completion_tokens": ct,
+                                "reasoning_tokens": rt,
+                            }
+
+                        if not chunk.choices:
+                            continue
+
+                        choice0 = chunk.choices[0]
+                        if getattr(choice0, "finish_reason", None):
+                            finish_reason = str(choice0.finish_reason)
+
+                        delta = choice0.delta
+
+                        # 处理思维链
+                        reasoning = getattr(delta, "reasoning_content", None)
+                        if reasoning:
+                            if first_token_ts is None:
+                                first_token_ts = time.perf_counter()
+                            yield {"type": "text", "content": reasoning, "reasoning": True}
+
+                        # 处理内容
+                        if delta.content:
+                            if first_token_ts is None:
+                                first_token_ts = time.perf_counter()
+                            completion_text += delta.content
+                            yield {"type": "text", "content": delta.content}
+
+                        if hasattr(delta, "tool_calls") and delta.tool_calls:
+                            if first_token_ts is None:
+                                first_token_ts = time.perf_counter()
+                            for tc in delta.tool_calls:
+                                idx = tc.index
+                                if idx not in tool_calls_buffer:
+                                    tool_calls_buffer[idx] = {
+                                        "id": tc.id,
+                                        "name": tc.function.name,
+                                        "arguments": ""
+                                    }
+                                if tc.function.arguments:
+                                    tool_calls_buffer[idx]["arguments"] += tc.function.arguments
+
+                    if tool_calls_buffer:
+                        final_tool_calls = []
+                        for idx in sorted(tool_calls_buffer.keys()):
+                            final_tool_calls.append({
+                                "id": tool_calls_buffer[idx]["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": tool_calls_buffer[idx]["name"],
+                                    "arguments": tool_calls_buffer[idx]["arguments"]
+                                }
+                            })
+                        yield {"type": "tool_call", "tool_calls": final_tool_calls}
+
+                    # 计算首 token / 总耗时
+                    total_s = time.perf_counter() - start_ts
+                    first_token_s = (first_token_ts - start_ts) if first_token_ts else 0.0
+                    if usage_from_api:
+                        pt = usage_from_api["prompt_tokens"]
+                        ct = usage_from_api["completion_tokens"]
+                        rt = usage_from_api.get("reasoning_tokens", 0)
+                    else:
+                        pt = estimate_tokens(json.dumps(messages, ensure_ascii=False))
+                        ct = estimate_tokens(completion_text)
+                        rt = 0
+
+                    yield {
+                        "type": "meta",
+                        "finish_reason": finish_reason,
+                        "usage": usage_from_api or {},
+                    }
+
+                    # TODO(Agent 3): 在 agent_orchestrator.py:283-298 范围内消费下面这个 metrics 事件，
+                    # 并调用 record_llm_call() 上报 Prometheus。zhipu_provider 不再直接调 record_llm_call。
+                    yield {
+                        "type": "metrics",
+                        "model": model,
+                        "pt": pt,
+                        "ct": ct,
+                        "reasoning_tokens": rt,
+                        "first_token_s": first_token_s,
+                        "total_s": total_s,
+                        "status": "success",
+                    }
+
+                    # 成功后退出重试循环
+                    attempt_span.set_metadata(llm_attempt_status="success", llm_chunks=chunk_count)
+                    return
+
+                except Exception as e:
+                    err_msg = str(e)
+                    # 分类异常（限流 / 5xx 重试；其他不重试）
+                    is_rate_limit = isinstance(e, APIReachLimitError)
+                    is_server_err = isinstance(e, APIStatusError) and 500 <= getattr(e, "status_code", 0) < 600
+
+                    # 提取状态码（429 / 1214 等）
+                    if is_rate_limit:
+                        status_code = "429"
+                    elif is_server_err:
+                        status_code = str(getattr(e, "status_code", "") or "5xx")
+                    else:
+                        status_code = ""
+                        for code in ("429", "500", "502", "503", "504", "1214"):
+                            if code in err_msg:
+                                status_code = code
+                                break
+
+                    can_retry = (is_rate_limit or is_server_err) and attempt < max_retries - 1
+                    attempt_span.set_level(
+                        level="WARNING" if can_retry else "ERROR",
+                        status_message=err_msg[:500],
+                    )
+                    attempt_span.set_metadata(
+                        llm_attempt_status="error",
+                        llm_error_code=status_code or "unknown",
+                        llm_error=err_msg[:200],
+                        llm_next_delay_s=retry_delay if can_retry else None,
+                    )
+
+                    # 退避：jitter + 智谱 Retry-After
+                    if can_retry:
+                        retry_after = getattr(e, "retry_after", None)
+                        wait = retry_after if retry_after is not None else retry_delay
+                        jitter = random.uniform(0, wait * 0.5)
+                        sleep_s = wait + jitter
+                        logger.warning(
+                            f"[LLM] 触发可重试错误 ({status_code}),"
+                            f"wait={wait:.2f}s+jitter={jitter:.2f}s -> {sleep_s:.2f}s 后进行第 {attempt+2} 次重试..."
+                        )
+                        await asyncio.sleep(sleep_s)
+                        retry_delay *= 2  # 指数退避
                         continue
 
-                    choice0 = chunk.choices[0]
-                    if getattr(choice0, "finish_reason", None):
-                        finish_reason = str(choice0.finish_reason)
-
-                    delta = choice0.delta
-
-                    # 处理思维链
-                    reasoning = getattr(delta, "reasoning_content", None)
-                    if reasoning:
-                        if first_token_ts is None:
-                            first_token_ts = time.perf_counter()
-                        yield {"type": "text", "content": reasoning, "reasoning": True}
-
-                    # 处理内容
-                    if delta.content:
-                        if first_token_ts is None:
-                            first_token_ts = time.perf_counter()
-                        completion_text += delta.content
-                        yield {"type": "text", "content": delta.content}
-
-                    if hasattr(delta, "tool_calls") and delta.tool_calls:
-                        if first_token_ts is None:
-                            first_token_ts = time.perf_counter()
-                        for tc in delta.tool_calls:
-                            idx = tc.index
-                            if idx not in tool_calls_buffer:
-                                tool_calls_buffer[idx] = {
-                                    "id": tc.id,
-                                    "name": tc.function.name,
-                                    "arguments": ""
-                                }
-                            if tc.function.arguments:
-                                tool_calls_buffer[idx]["arguments"] += tc.function.arguments
-
-                if tool_calls_buffer:
-                    final_tool_calls = []
-                    for idx in sorted(tool_calls_buffer.keys()):
-                        final_tool_calls.append({
-                            "id": tool_calls_buffer[idx]["id"],
-                            "type": "function",
-                            "function": {
-                                "name": tool_calls_buffer[idx]["name"],
-                                "arguments": tool_calls_buffer[idx]["arguments"]
-                            }
-                        })
-                    yield {"type": "tool_call", "tool_calls": final_tool_calls}
-
-                yield {
-                    "type": "meta",
-                    "finish_reason": finish_reason,
-                    "usage": usage_from_api or {},
-                }
-
-                # 成功后上报并退出重试循环
-                self._report_metrics(model, messages, completion_text, usage_from_api, start_ts, first_token_ts)
-                return
-
-            except Exception as e:
-                err_msg = str(e)
-                # 如果是 429 且还有重试次数，则等待
-                if "429" in err_msg and attempt < max_retries - 1:
-                    logger.warning(f"[LLM] 触发限流 (429)，{retry_delay}s 后进行第 {attempt+2} 次重试...")
-                    await asyncio.sleep(retry_delay)
-                    retry_delay *= 2 # 指数退避
-                    continue
-                
-                # 其他错误或重试耗尽
-                if "1214" in err_msg:
+                    # 其他错误或重试耗尽
+                    if "1214" in err_msg:
+                        try:
+                            # 1214 排查日志:截断 800 字符避免刷屏
+                            preview = json.dumps(safe_messages[-6:], ensure_ascii=False)[:800]
+                            roles = [m.get("role") for m in safe_messages]
+                            logger.error(f"[LLM] 1214 触发,roles={roles}")
+                            logger.error(f"[LLM] 1214 触发,messages_tail={preview}")
+                        except Exception:
+                            pass
+                    logger.error(f"智谱 API 调用异常: {err_msg}")
+                    yield {"type": "error", "content": err_msg}
+                    return
+                finally:
                     try:
-                        preview = json.dumps(safe_messages[-6:], ensure_ascii=False)[:2000]
-                        roles = [m.get("role") for m in safe_messages]
-                        logger.error(f"[LLM] 1214 触发，roles={roles}")
-                        logger.error(f"[LLM] 1214 触发，messages_tail={preview}")
+                        attempt_span_cm.__exit__(None, None, None)
                     except Exception:
                         pass
-                logger.error(f"智谱 API 调用异常: {err_msg}")
-                yield {"type": "error", "content": err_msg}
-                return
-
-    def _report_metrics(self, model, messages, completion_text, usage_from_api, start_ts, first_token_ts):
-        """辅助方法：上报性能指标"""
-        total_s = time.perf_counter() - start_ts
-        first_token_s = (first_token_ts - start_ts) if first_token_ts else 0.0
-        if usage_from_api:
-            pt = usage_from_api["prompt_tokens"]
-            ct = usage_from_api["completion_tokens"]
-        else:
-            pt = estimate_tokens(json.dumps(messages, ensure_ascii=False))
-            ct = estimate_tokens(completion_text)
-        cost = record_llm_call(
-            model=model,
-            prompt_tokens=pt,
-            completion_tokens=ct,
-            first_token_s=first_token_s,
-            total_s=total_s,
-            status="success",
-        )
-        logger.info(
-            f"[LLM] model={model} pt={pt} ct={ct} "
-            f"first_token={int(first_token_s*1000)}ms total={int(total_s*1000)}ms "
-            f"cost={cost:.6f}元"
-        )
+        finally:
+            try:
+                retry_cm.__exit__(None, None, None)
+            except Exception:
+                pass
 

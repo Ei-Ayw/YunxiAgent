@@ -22,6 +22,9 @@ from backend.core.langfuse import (
     langfuse_trace,
     langfuse_span,
     langfuse_generation,
+    update_current_trace,
+    get_current_trace_id,
+    record_llm_call,
 )
 from backend.core.logger import logger
 from backend.core.token_budget import TokenBudget, create_budget_for_model
@@ -49,23 +52,44 @@ class AgentOrchestrator:
         self.memory = memory
         self.assembler = context_assembler
         self.retriever = history_retriever
+        # 同 session 并发互斥:同一 session_id 只允许一个 in-flight 推理流,
+        # 避免重复 LLM 费用与上下文污染。
+        self._active_sessions: Dict[str, int] = {}
         logger.info("Agent 编排器 v2.0 初始化完成 (三层记忆 + Token 预算)")
 
     async def handle_chat_stream(
         self, session_id: str, prompt: str, **kwargs
     ) -> AsyncGenerator[str, None]:
-        model = kwargs.get("model", settings.DEFAULT_MODEL)
-        with langfuse_trace(
-            "agent.chat_stream",
-            session_id=session_id,
-            metadata={
-                "session.id": session_id[:8],
-                "llm.model": model,
-                "prompt.length": len(prompt),
-            },
-        ) as trace:
-            async for chunk in self._do_handle_chat_stream(session_id, prompt, lf_trace=trace, **kwargs):
-                yield chunk
+        # 同 session 并发互斥:简化方案,直接拒绝第二个并发请求(不阻塞)。
+        if self._active_sessions.get(session_id, 0) > 0:
+            logger.warning(
+                f"会话 {session_id[:8]} 正在处理中,拒绝并发请求"
+            )
+            yield f"data: {json.dumps({'error': '该 session 正在处理中,请稍后'}, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+            return
+        self._active_sessions[session_id] = 1
+        try:
+            model = kwargs.get("model", settings.DEFAULT_MODEL)
+            with langfuse_trace(
+                "agent.chat_stream",
+                session_id=session_id,
+                as_type="agent",  # 触发 Langfuse Agent Graphs 视图
+                tags=["feature:chat", f"model:{model}"],
+                metadata={
+                    "session.id": session_id[:8],
+                    "llm.model": model,
+                    "prompt.length": len(prompt),
+                },
+            ) as trace:
+                # 第一时间把 trace_id 通过 SSE 推给前端,前端可以展示"在 Langfuse 中查看"链接
+                tid = get_current_trace_id()
+                if tid:
+                    yield f"data: {json.dumps({'langfuse': {'trace_id': tid}}, ensure_ascii=False)}\n\n"
+                async for chunk in self._do_handle_chat_stream(session_id, prompt, lf_trace=trace, **kwargs):
+                    yield chunk
+        finally:
+            self._active_sessions.pop(session_id, None)
 
     async def _do_handle_chat_stream(
         self,
@@ -77,6 +101,7 @@ class AgentOrchestrator:
         # 0. 获取用户信息并创建 # 1. 基础配置
         init_span = langfuse_span(
             lf_trace, "agent.turn.initialize",
+            as_type="chain",
             metadata={"session.id": session_id[:8]},
         )
         try:
@@ -84,13 +109,14 @@ class AgentOrchestrator:
             model = kwargs.get("model", "glm-4-flash")
             kwargs["model"] = model
             budget = create_budget_for_model(model)
-            if lf_trace is not None:
-                lf_trace.update(metadata={"user.id": str(user_id)[:32]})
+            # 走专用字段 user_id（不是写 metadata),Users 视图才能看到
+            if user_id:
+                update_current_trace(user_id=str(user_id)[:200])
         finally:
             init_span.end()
 
         # 1. 记录用户消息到持久化存储
-        mem_span = langfuse_span(lf_trace, "agent.memory.add_user_message")
+        mem_span = langfuse_span(lf_trace, "agent.memory.add_user_message", as_type="chain")
         try:
             await self.memory.add_message(session_id=session_id, role="user", content=prompt)
         finally:
@@ -98,7 +124,7 @@ class AgentOrchestrator:
 
         # 首条消息后自动生成会话标题
         try:
-            title_span = langfuse_span(lf_trace, "agent.session.ensure_title")
+            title_span = langfuse_span(lf_trace, "agent.session.ensure_title", as_type="chain")
             try:
                 msg_count = await self.memory.get_message_count(session_id)
                 if msg_count <= 1:
@@ -111,7 +137,7 @@ class AgentOrchestrator:
         # 2. 技能路由：每个用户回合都执行一次，并在本次 ReAct 轮次内复用
         routed_skill_block = ""
         try:
-            skill_span = langfuse_span(lf_trace, "agent.skill.route")
+            skill_span = langfuse_span(lf_trace, "agent.skill.route", as_type="chain")
             try:
                 routed_skill_block, routed_details = skill_manager.build_routed_skill_block(
                     user_input=prompt,
@@ -195,11 +221,12 @@ class AgentOrchestrator:
             try:
                 # 记录 LLM 开始时间
                 model_name = kwargs.get("model", settings.DEFAULT_MODEL)
+                # 传完整 messages 列表,Langfuse UI 才能看到 prompt 内容
                 llm_gen = langfuse_generation(
                     lf_trace,
                     "agent.llm.call",
                     model=model_name,
-                    input={"prompt_chars": len(prompt), "messages_count": len(messages)},
+                    input=messages,  # 完整 messages,不再是 {prompt_chars, messages_count}
                     metadata={
                         "agent.turn": current_turn,
                         "llm.request.start_unix_ms": int(time.time() * 1000),
@@ -210,6 +237,7 @@ class AgentOrchestrator:
 
                     llm_finish_reason = ""
                     llm_usage = None
+                    llm_reasoning_tokens = 0
 
                     async for chunk in self.llm.chat_stream(
                         messages=messages,
@@ -225,6 +253,8 @@ class AgentOrchestrator:
 
                             if is_reasoning:
                                 reasoning_text_accumulator += content
+                                # 思维链 token 计数(按字符粗估)
+                                llm_reasoning_tokens += max(1, len(content) // 2)
                                 # 发送思维链，但不累加到最终回复
                                 yield f"data: {json.dumps({'content': content, 'reasoning': True}, ensure_ascii=False)}\n\n"
                             else:
@@ -240,10 +270,39 @@ class AgentOrchestrator:
                         elif chunk["type"] == "meta":
                             llm_finish_reason = str(chunk.get("finish_reason") or "")
                             llm_usage = chunk.get("usage") if isinstance(chunk.get("usage"), dict) else None
+                            # 智谱有时在 meta 中带 reasoning_tokens
+                            rt_meta = (llm_usage or {}).get("reasoning_tokens") or 0
+                            if rt_meta:
+                                llm_reasoning_tokens = int(rt_meta)
                         elif chunk["type"] == "error":
-                            llm_gen.set_metadata(llm_status="error", error=str(chunk.get("content") or "")[:200])
-                            llm_gen.end(output=f"ERROR: {chunk.get('content')}")
-                            yield f"data: {json.dumps({'error': chunk['content']}, ensure_ascii=False)}\n\n"
+                            err_msg = str(chunk.get("content") or "")
+                            # 错误时走专用字段 level=ERROR + status_message,UI 错误过滤才生效
+                            llm_gen.set_level(level="ERROR", status_message=err_msg[:500])
+                            llm_gen.set_metadata(llm_status="error", error=err_msg[:200])
+                            # 即使出错,如果有部分 usage,仍写 usage + cost 便于事后核算
+                            try:
+                                _pt = int((llm_usage or {}).get("prompt_tokens", 0) or 0)
+                                _ct = int((llm_usage or {}).get("completion_tokens", 0) or 0)
+                                _rt = int(llm_reasoning_tokens or 0)
+                                if _pt or _ct or _rt:
+                                    llm_gen.set_usage(
+                                        prompt_tokens=_pt,
+                                        completion_tokens=_ct,
+                                        reasoning_tokens=_rt,
+                                    )
+                                record_llm_call(
+                                    model=model_name,
+                                    prompt_tokens=_pt,
+                                    completion_tokens=_ct,
+                                    reasoning_tokens=_rt,
+                                    first_token_s=0.0,
+                                    total_s=0.0,
+                                    status="error",
+                                )
+                            except Exception as _rec_err:
+                                logger.debug(f"error 路径 record_llm_call 失败(已吞): {_rec_err}")
+                            llm_gen.end(output=f"ERROR: {err_msg}")
+                            yield f"data: {json.dumps({'error': err_msg}, ensure_ascii=False)}\n\n"
                             return
 
                     llm_duration = time.perf_counter() - llm_start
@@ -253,19 +312,61 @@ class AgentOrchestrator:
                         "llm.first_token.ms": int(first_token_latency * 1000),
                         "llm.tool_calls.count": len(current_tool_calls),
                         "llm.status": "success",
+                        "llm.reasoning_tokens_est": llm_reasoning_tokens,
                     }
                     if llm_finish_reason:
                         meta_end["llm.response.finish_reason"] = llm_finish_reason
                     pt = int((llm_usage or {}).get("prompt_tokens", 0) or 0)
                     ct = int((llm_usage or {}).get("completion_tokens", 0) or 0)
+                    # 写入 cost + usage 详情到当前 active generation (llm_gen 是栈顶)
+                    try:
+                        record_llm_call(
+                            model=model_name,
+                            prompt_tokens=pt,
+                            completion_tokens=ct,
+                            reasoning_tokens=llm_reasoning_tokens,
+                            first_token_s=first_token_latency,
+                            total_s=llm_duration,
+                            status="success",
+                        )
+                    except Exception as _rec_err:
+                        logger.debug(f"record_llm_call 失败(已吞): {_rec_err}")
                     llm_gen.end(
                         output=assistant_text_accumulator or reasoning_text_accumulator or "",
                         metadata=meta_end,
                     )
-                    if pt or ct:
-                        llm_gen.set_usage(prompt_tokens=pt, completion_tokens=ct)
+                    if pt or ct or llm_reasoning_tokens:
+                        llm_gen.set_usage(
+                            prompt_tokens=pt,
+                            completion_tokens=ct,
+                            reasoning_tokens=llm_reasoning_tokens,
+                        )
                 except Exception as e:
-                    llm_gen.set_metadata(llm_status="error", error=str(e)[:200])
+                    err_msg = str(e)
+                    llm_gen.set_level(level="ERROR", status_message=err_msg[:500])
+                    llm_gen.set_metadata(llm_status="error", error=err_msg[:200])
+                    # 异常路径也补上 record_llm_call,便于事后核算已经产生的 token
+                    try:
+                        _pt = int((llm_usage or {}).get("prompt_tokens", 0) or 0)
+                        _ct = int((llm_usage or {}).get("completion_tokens", 0) or 0)
+                        _rt = int(llm_reasoning_tokens or 0)
+                        if _pt or _ct or _rt:
+                            llm_gen.set_usage(
+                                prompt_tokens=_pt,
+                                completion_tokens=_ct,
+                                reasoning_tokens=_rt,
+                            )
+                        record_llm_call(
+                            model=model_name,
+                            prompt_tokens=_pt,
+                            completion_tokens=_ct,
+                            reasoning_tokens=_rt,
+                            first_token_s=0.0,
+                            total_s=0.0,
+                            status="error",
+                        )
+                    except Exception as _rec_err:
+                        logger.debug(f"外层异常路径 record_llm_call 失败(已吞): {_rec_err}")
                     llm_gen.end()
                     raise
 
@@ -288,6 +389,7 @@ class AgentOrchestrator:
                         tool_span = langfuse_span(
                             lf_trace,
                             f"agent.tool.{fname}",
+                            as_type="tool",  # 工具观测用 tool 类型,Agent Graphs 才会展开
                             input={"arguments": fargs_str or "{}", "call_id": tc.get("id", "")},
                             metadata={
                                 "tool.name": fname,
@@ -344,6 +446,7 @@ class AgentOrchestrator:
                     tools_span = langfuse_span(
                         lf_trace,
                         "agent.tools.batch",
+                        as_type="chain",  # 并发调度视为一个 chain
                         metadata={
                             "agent.turn": current_turn,
                             "tools.count": len(current_tool_calls),
@@ -500,6 +603,7 @@ class AgentOrchestrator:
             archive_span = langfuse_span(
                 lf_trace,
                 "agent.archive.session",
+                as_type="chain",
                 metadata={
                     "session.id": session_id[:8],
                     "user.id": str(user_id)[:32],
@@ -509,7 +613,7 @@ class AgentOrchestrator:
                 from backend.services.memory.database import db
 
                 # 获取该会话的压缩摘要
-                load_span = langfuse_span(lf_trace, "agent.archive.load_summary")
+                load_span = langfuse_span(lf_trace, "agent.archive.load_summary", as_type="retriever")
                 try:
                     row = await db.fetch_one(
                         "SELECT summary_text, topic FROM session_summaries WHERE session_id = :session_id",
@@ -525,7 +629,7 @@ class AgentOrchestrator:
 
                 # 优先走 Kafka
                 from backend.services.kafka_producer import kafka_producer
-                kafka_span = langfuse_span(lf_trace, "agent.archive.kafka_publish")
+                kafka_span = langfuse_span(lf_trace, "agent.archive.kafka_publish", as_type="chain")
                 try:
                     published = await kafka_producer.publish_archive(
                         user_id=user_id,
@@ -543,7 +647,7 @@ class AgentOrchestrator:
                     return
 
                 # Fallback: Kafka 不可用时直调
-                es_span = langfuse_span(lf_trace, "agent.archive.es_fallback")
+                es_span = langfuse_span(lf_trace, "agent.archive.es_fallback", as_type="retriever")
                 try:
                     chunks_indexed = await self.retriever.index_session_memory(
                         user_id=user_id,
@@ -564,4 +668,7 @@ class AgentOrchestrator:
                 archive_span.end()
 
         except Exception as e:
-            logger.warning(f"历史记忆归档失败 [{session_id[:8]}]: {str(e)}")
+            err_msg = str(e)
+            if 'archive_span' in dir():
+                archive_span.set_level(level="ERROR", status_message=err_msg[:500])
+            logger.warning(f"历史记忆归档失败 [{session_id[:8]}]: {err_msg}")

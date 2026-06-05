@@ -5,6 +5,7 @@
  * 支持会话列表加载、历史消息恢复。
  */
 import { defineStore } from 'pinia'
+import { ElMessage } from 'element-plus'
 import {
   createSession,
   fetchAgentStream,
@@ -13,7 +14,7 @@ import {
   deleteSession,
   submitFeedback,
 } from '../api/agent.js'
-import { useUserStore } from './userStore.js'
+import { useUserStore, STORAGE_KEYS } from './userStore.js'
 
 const truncateText = (text, max = 180) => {
   const s = String(text || '').replace(/\s+/g, ' ').trim()
@@ -29,7 +30,7 @@ const formatMs = (ms) => {
 }
 
 const STAGE_ORDER = ['reasoning_start', 'tool_call', 'tool_result', 'time_cost', 'reasoning_end']
-const TRACE_UI_STORAGE_KEY = 'yunxi_trace_expanded_v1'
+const TRACE_UI_STORAGE_KEY = STORAGE_KEYS.traceExpanded
 
 let messageKeySeed = 0
 const nextMessageKey = () => `msg_${Date.now()}_${messageKeySeed++}`
@@ -260,6 +261,18 @@ export const useChatStore = defineStore('chat', {
 
   actions: {
     /**
+     * 统一写入错误信息(同时弹 ElMessage)。
+     * 组件或其他 action 改用此方法,避免直接 mutation state.errorMessage。
+     */
+    setError(message) {
+      const text = String(message || '').trim()
+      this.errorMessage = text
+      if (text) {
+        try { ElMessage.error(text) } catch (_) {}
+      }
+    },
+
+    /**
      * 加载指定用户的所有历史会话列表
      */
     async loadSessionList(userId) {
@@ -279,7 +292,7 @@ export const useChatStore = defineStore('chat', {
           this.sessions = {}
         }
       } catch (error) {
-        this.errorMessage = '加载会话列表失败'
+        this.setError('加载会话列表失败')
       }
     },
 
@@ -295,15 +308,44 @@ export const useChatStore = defineStore('chat', {
      * 切换/进入指定会话
      */
     async switchSession(sessionId) {
+      // P0-13: 仅在切换到不同会话时重置上一轮的 trace / 反馈状态,避免跨会话串号
+      if (this.currentSessionId !== sessionId) {
+        this.currentTraceId = ''
+        this.currentRating = null
+      }
       this.currentSessionId = sessionId
-      // P1-1: 切会话时重置上一轮的 trace / 反馈状态,避免跨会话串号
-      this.currentTraceId = ''
-      this.currentRating = null
       try {
         const messages = await getSessionMessages(sessionId)
         this.sessions[sessionId] = rebuildHistoryMessages(messages)
+        // P0-C: 拉取历史 feedback 并合并到消息的 rating 字段(后端端点不存在时静默)
+        await this.loadSessionFeedback(sessionId)
       } catch (error) {
-        this.errorMessage = '加载历史消息失败'
+        this.setError('加载历史消息失败')
+      }
+    },
+
+    /**
+     * P0-C: 加载会话历史 feedback,合并到 messages[].rating
+     * 后端端点若不存在(404),静默忽略以保持兼容
+     */
+    async loadSessionFeedback(sessionId) {
+      if (!sessionId) return
+      try {
+        const list = await getSessionFeedback(sessionId)
+        if (!Array.isArray(list) || list.length === 0) return
+        const map = {}
+        for (const f of list) {
+          if (!f || !f.message_id) continue
+          map[String(f.message_id)] = f
+        }
+        const arr = this.sessions[sessionId]
+        if (!Array.isArray(arr)) return
+        for (const m of arr) {
+          const fb = map[String(m.id)]
+          if (fb) m.rating = fb.rating
+        }
+      } catch (_) {
+        // 后端端点不存在或网络失败时静默
       }
     },
 
@@ -374,11 +416,11 @@ export const useChatStore = defineStore('chat', {
             }
           }
           else if (type === 'error') {
-            this.errorMessage = data
+            this.setError(data)
           }
         })
       } catch (error) {
-        this.errorMessage = error.message
+        this.setError(error.message)
       } finally {
         this.isLoading = false
         this.executionStatus = ''
@@ -421,17 +463,17 @@ export const useChatStore = defineStore('chat', {
     },
 
     async newSession() {
+      // P0-13: 开头先重置上一轮的 trace / 反馈态,避免把旧 session 的状态带到新会话
+      this.currentTraceId = ''
+      this.currentRating = null
       const uStore = useUserStore()
       try {
         const sessionId = await createSession(uStore.currentUser?.id)
         this.currentSessionId = sessionId
         this.sessions[sessionId] = []
-        // P1-1: 新建会话也重置上一轮的反馈态
-        this.currentTraceId = ''
-        this.currentRating = null
         await this.loadSessionList(uStore.currentUser?.id)
       } catch (error) {
-        this.errorMessage = '创建新会话失败'
+        this.setError('创建新会话失败')
       }
     },
 
@@ -462,7 +504,7 @@ export const useChatStore = defineStore('chat', {
         }
         await this.loadSessionList(uStore.currentUser?.id)
       } catch (error) {
-        this.errorMessage = '删除失败'
+        this.setError('删除失败')
       }
     }
   },
