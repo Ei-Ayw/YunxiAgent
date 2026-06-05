@@ -11,6 +11,7 @@
 import { ref } from 'vue'
 import { useUserStore } from '../../stores/userStore'
 import { useChatStore } from '../../stores/chatStore'
+import { clearAllSessions } from '../../api/agent'
 import { Plus, User, Setting, FolderDelete, Download, Cpu, Monitor } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import SkillMarket from './SkillMarket.vue'
@@ -52,7 +53,7 @@ const handleSaveApiKey = async () => {
   }
 }
 
-// P0-4: 清空所有会话（二次确认 + 真实删除）
+// P0-4 + B: 清空所有会话(后端原子接口,1 次 HTTP)
 const handleClearData = () => {
   const total = chatStore.sessionList.length
   if (total === 0) {
@@ -60,7 +61,7 @@ const handleClearData = () => {
     return
   }
   ElMessageBox.confirm(
-    `将彻底删除当前用户下 ${total} 个会话及其历史消息，且不可恢复。确认继续？`,
+    `将彻底删除当前用户下 ${total} 个会话及其历史消息,且不可恢复。确认继续?`,
     '清空所有会话',
     {
       type: 'warning',
@@ -70,21 +71,18 @@ const handleClearData = () => {
     }
   )
     .then(async () => {
-      // 后端暂无一键清空接口：退化为遍历调用 removeSession
-      const ids = chatStore.sessionList.map(s => s.id)
-      let success = 0
-      for (const id of ids) {
-        try {
-          await chatStore.removeSession(id)
-          success += 1
-        } catch (e) {
-          // 跳过单条失败，错误信息已写入 chatStore.errorMessage（由 App.vue 监听展示）
-        }
+      try {
+        // 后端原子接口:1 次 DELETE messages + 1 次 DELETE sessions
+        const res = await clearAllSessions(userStore.currentUser?.id)
+        ElMessage.success(`已清理 ${res.deleted} 个会话`)
+        // 刷新本地会话列表与状态
+        await chatStore.refreshSessionList(userStore.currentUser?.id)
+      } catch (e) {
+        ElMessage.error(`清理失败: ${e.message}`)
       }
-      ElMessage.success(`已清理 ${success}/${total} 个会话`)
     })
     .catch(() => {
-      // 用户取消二次确认，无需提示
+      // 用户取消二次确认,无需提示
     })
 }
 </script>

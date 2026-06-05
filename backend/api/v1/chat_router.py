@@ -5,8 +5,9 @@
 Stage A 优化: 异步方法调用适配、SSE 心跳机制、客户端断连检查。
 """
 import asyncio
-from typing import List
-from fastapi import APIRouter, Depends, Query, Request
+import json
+from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from backend.models.chat_schemas import (
@@ -63,6 +64,17 @@ async def delete_session(
     """彻底删除指定会话及其所有关联消息。"""
     await memory.clear_session(session_id)
     return {"status": "ok", "message": "会话数据已抹除"}
+
+
+@router.delete("/sessions", summary="清空指定用户的全部会话")
+async def clear_all_sessions(
+    user_id: str = Query(default="guest_user", description="目标用户 ID"),
+    memory: MemoryManager = Depends(get_memory_manager),
+):
+    """一次性删除某用户的所有会话及其消息(原子操作,仅 1 次 DELETE messages + 1 次 DELETE sessions)。
+    返回被删除的会话数量。"""
+    deleted = await memory.clear_all_sessions(user_id)
+    return {"status": "ok", "deleted": deleted, "message": f"已清空 {deleted} 个会话"}
 
 
 @router.post("/stream", summary="流式对话接口")
@@ -130,20 +142,47 @@ async def chat_stream(
 async def submit_feedback(
     session_id: str,
     payload: FeedbackRequest,
+    user_id: Optional[str] = Query(
+        default=None,
+        description="提交反馈的用户 ID(临时未接 auth,从 query 取)",
+    ),
 ):
     """
     - 持久化到 PG message_feedback 表(便于后续分析)
     - 若 trace_id 存在,调用 langfuse.create_score(name="user_rating", data_type=BOOLEAN/NUMERIC)
+    - 带 session owner 校验 + 4xx 错误返回
     """
-    # 1. 落库
+    # 0. 解析 user_id(临时方案:query / header / 默认 guest)
+    if not user_id:
+        user_id = "guest_user"
+
+    # 1. session 存在性 + 归属校验(防止越权写他人 session 的反馈)
+    owner = await db.get_session_owner(session_id)
+    if owner is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"session 不存在: {session_id[:8]}",
+        )
+    if owner != user_id:
+        logger.warning(
+            f"feedback 越权: session={session_id[:8]} 期望={user_id} 实际={owner}"
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="无权访问该 session",
+        )
+
+    # 2. 落库(带 user_id 字段,UNIQUE 约束保证同一 message 同 rating 只能一条)
     try:
         await db.execute(
             """
-            INSERT INTO message_feedback (session_id, message_id, trace_id, rating, comment)
-            VALUES (:session_id, :message_id, :trace_id, :rating, :comment)
+            INSERT INTO message_feedback (session_id, user_id, message_id, trace_id, rating, comment)
+            VALUES (:session_id, :user_id, :message_id, :trace_id, :rating, :comment)
+            ON CONFLICT ON CONSTRAINT uq_feedback_unique DO NOTHING
             """,
             {
                 "session_id": session_id,
+                "user_id": user_id,
                 "message_id": payload.message_id,
                 "trace_id": payload.trace_id,
                 "rating": payload.rating,
@@ -152,9 +191,12 @@ async def submit_feedback(
         )
     except Exception as e:
         logger.error(f"feedback 落库失败: {e}")
-        return FeedbackResponse(status="error", trace_id=payload.trace_id, score_uploaded=False)
+        raise HTTPException(
+            status_code=500,
+            detail=f"feedback 落库失败: {str(e)[:200]}",
+        )
 
-    # 2. 上报 Langfuse score
+    # 3. 上报 Langfuse score
     score_uploaded = False
     if payload.trace_id and is_enabled():
         try:

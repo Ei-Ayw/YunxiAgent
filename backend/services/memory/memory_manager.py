@@ -249,9 +249,33 @@ class MemoryManager:
     async def clear_session(self, session_id: str) -> None:
         await db.execute("DELETE FROM sessions WHERE id = :sid", {"sid": session_id})
         await session_cache.clear_session(session_id)
-        
+
         json_path = os.path.join(self.data_dir, "sessions_json", f"{session_id}.json")
         if os.path.exists(json_path): os.remove(json_path)
+
+    async def clear_all_sessions(self, user_id: str) -> int:
+        """批量删除某用户所有会话(原子 + 一次 HTTP),返回删除数量。
+        同步清理 session_cache 与 sessions_json 备份。"""
+        # 1) 拿到所有 session_id,用于清理 cache / json
+        rows = await db.fetch_all(
+            "SELECT id FROM sessions WHERE user_id = :uid",
+            {"uid": user_id},
+        )
+        session_ids = [r["id"] for r in rows]
+
+        # 2) 原子删除 DB 中的所有 messages + sessions
+        deleted = await db.clear_all_sessions_for_user(user_id)
+
+        # 3) 清理 session_cache 和 json 备份
+        for sid in session_ids:
+            await session_cache.clear_session(sid)
+            json_path = os.path.join(self.data_dir, "sessions_json", f"{sid}.json")
+            if os.path.exists(json_path):
+                try:
+                    os.remove(json_path)
+                except OSError:
+                    pass
+        return deleted
 
     async def get_message_count(self, session_id: str) -> int:
         msgs = await session_cache.get_messages(session_id)

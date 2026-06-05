@@ -29,6 +29,8 @@ class UserSchema(BaseModel):
 class UserUpdateSchema(BaseModel):
     username: Optional[str] = None
     config_json: Optional[str] = None
+    api_key: Optional[str] = None
+    preferred_model: Optional[str] = None
 
 
 @router.get("/list", response_model=List[UserSchema], summary="获取所有用户列表")
@@ -95,7 +97,7 @@ async def get_user_profile(user_id: str):
 
 @router.put("/{user_id}/profile", summary="更新用户信息")
 async def update_user(user_id: str, data: UserUpdateSchema):
-    """按字段按需更新用户名 / 个性化配置（config_json 列未来扩展）。"""
+    """按字段按需更新用户名 / API Key / 默认模型 / 个性化配置。"""
     updated = False
     if data.username is not None:
         await db.execute(
@@ -103,12 +105,25 @@ async def update_user(user_id: str, data: UserUpdateSchema):
             {"username": data.username, "id": user_id},
         )
         updated = True
+    if data.api_key is not None:
+        await db.execute(
+            "UPDATE users SET api_key = :api_key WHERE id = :id",
+            {"api_key": data.api_key, "id": user_id},
+        )
+        logger.info(f"[{user_id}] API Key 已更新")
+        updated = True
+    if data.preferred_model is not None:
+        await db.execute(
+            "UPDATE users SET preferred_model = :pm WHERE id = :id",
+            {"pm": data.preferred_model, "id": user_id},
+        )
+        updated = True
     if data.config_json is not None:
-        # 当前 schema 无 config_json 列，预留占位：若后续加列，解除下方注释
+        # 当前 schema 无 config_json 列,预留占位:若后续加列,解除下方注释
         # await db.execute(
         #     "UPDATE users SET config_json = :cfg WHERE id = :id",
         #     {"cfg": data.config_json, "id": user_id},
         # )
-        logger.info(f"[{user_id}] config_json 更新暂未启用 DB 列，跳过")
+        logger.info(f"[{user_id}] config_json 更新暂未启用 DB 列,跳过")
         updated = True
     return {"status": "ok" if updated else "noop"}

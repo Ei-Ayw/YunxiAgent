@@ -82,15 +82,13 @@ export const useUserStore = defineStore('user', {
 
     /**
      * P0-3 适配: 保存用户专属 API Key。
-     * 由于后端暂未提供 api_key 字段，先把草稿值落到 store，
-     * 后续后端补齐 UserUpdateSchema.api_key 后，再走 updateUserProfile 上传。
+     * 后端 UserUpdateSchema 已支持 api_key 字段,落库 + 本地同步。
      */
     async updateApiKey(key) {
       this.apiKeyDraft = String(key || '')
-      // 预留：后端支持后恢复下列调用
-      // if (this.currentUser) {
-      //   await updateUserProfile(this.currentUser.id, { api_key: this.apiKeyDraft })
-      // }
+      if (this.currentUser) {
+        await updateUserProfile(this.currentUser.id, { api_key: this.apiKeyDraft })
+      }
       return this.apiKeyDraft
     },
 

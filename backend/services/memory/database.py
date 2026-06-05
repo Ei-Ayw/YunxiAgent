@@ -86,8 +86,11 @@ class Database:
                 username TEXT NOT NULL,
                 avatar_path TEXT,
                 preferred_model TEXT,
+                api_key TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )""",
+            # 兼容已存在的库:如果 api_key 列不存在则补上 (PG 9.6+ 支持 IF NOT EXISTS)
+            """ALTER TABLE users ADD COLUMN IF NOT EXISTS api_key TEXT""",
             """CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
@@ -211,6 +214,30 @@ class Database:
             "DELETE FROM sessions WHERE id = :sid AND user_id = :uid",
             {"sid": session_id, "uid": user_id},
         )
+
+    async def clear_all_sessions_for_user(self, user_id: str) -> int:
+        """
+        [异步] 删除归属于 user_id 的所有 session 及其消息。
+        返回删除的 session 数量。
+        """
+        # 先取 session_id 列表,再批量 DELETE (用于清理 session_cache 与 JSON 备份)
+        rows = await self.fetch_all(
+            "SELECT id FROM sessions WHERE user_id = :uid",
+            {"uid": user_id},
+        )
+        session_ids = [r["id"] for r in rows]
+        if not session_ids:
+            return 0
+        # 一次 DELETE messages + 一次 DELETE sessions,而不是 N 次,保证原子性 + 性能
+        await self.execute(
+            "DELETE FROM messages WHERE session_id IN :sids",
+            {"sids": tuple(session_ids)},
+        )
+        await self.execute(
+            "DELETE FROM sessions WHERE user_id = :uid",
+            {"uid": user_id},
+        )
+        return len(session_ids)
 
     async def add_message_for_user(
         self,

@@ -137,6 +137,18 @@ export const deleteSession = async (sessionId) => {
   return await response.json()
 }
 
+/**
+ * 一次性清空某用户的所有会话(后端原子操作,1 次 HTTP 解决)。
+ * 返回 { status, deleted, message }
+ */
+export const clearAllSessions = async (userId = 'guest_user') => {
+  const response = await fetch(`${API_BASE_URL}/chat/sessions?user_id=${userId}`, {
+    method: 'DELETE',
+  })
+  if (!response.ok) throw new Error('清空会话失败')
+  return await response.json()
+}
+
 /* --- 用户反馈(👍/👎) --- */
 
 export const submitFeedback = async (sessionId, payload) => {
