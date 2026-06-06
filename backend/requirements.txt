@@ -18,3 +18,4 @@ asyncpg
 sqlalchemy>=2.0.0
 aiokafka>=0.10.0
 langfuse>=2.0.0
+anthropic>=0.40.0

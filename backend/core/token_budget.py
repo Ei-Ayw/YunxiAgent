@@ -52,9 +52,9 @@ from backend.core.logger import logger
 
 
 # 已知模型的上下文窗口大小映射
-# 2026-06-06 LLM 切换: 加 MiniMax-M3 (32K, 文档: 与 GLM-4 长文任务对齐)
+# 2026-06-06 LLM 切换: MiniMax-M3 走 /anthropic 兼容层,官方文档标注 1,000,000 上下文窗口
 MODEL_CONTEXT_WINDOWS: Dict[str, int] = {
-    "MiniMax-M3": 32768,        # 32K
+    "MiniMax-M3": 1_000_000,   # 1M (官方文档)
     "glm-4.7-flash": 8192,
     "glm-4.7": 131072,        # 128K
     "glm-4.7-plus": 131072,   # 128K

@@ -182,7 +182,7 @@ class AgentOrchestrator:
             init_span.end()
 
         # 1. 记录用户消息 -> 入 buffer (P0-1)
-        mem_span = langfuse_span(lf_trace, "agent.memory.add_user_message", as_type="chain")
+        mem_span = langfuse_span("agent.memory.add_user_message", as_type="chain")
         try:
             _pending_messages.append({"role": "user", "content": prompt})
         finally:
@@ -207,7 +207,7 @@ class AgentOrchestrator:
         # 2. 技能路由：每个用户回合都执行一次，并在本次 ReAct 轮次内复用
         routed_skill_block = ""
         try:
-            skill_span = langfuse_span(lf_trace, "agent.skill.route", as_type="chain")
+            skill_span = langfuse_span("agent.skill.route", as_type="chain")
             try:
                 routed_skill_block, routed_details = skill_manager.build_routed_skill_block(
                     user_input=prompt,
@@ -460,7 +460,6 @@ class AgentOrchestrator:
                         fargs_str = tc["function"]["arguments"]
 
                         tool_span = langfuse_span(
-                            lf_trace,
                             f"agent.tool.{fname}",
                             as_type="tool",  # 工具观测用 tool 类型,Agent Graphs 才会展开
                             input={"arguments": fargs_str or "{}", "call_id": tc.get("id", "")},
@@ -763,7 +762,7 @@ class AgentOrchestrator:
                 from backend.services.memory.database import db
 
                 # 获取该会话的压缩摘要
-                load_span = langfuse_span(lf_trace, "agent.archive.load_summary", as_type="retriever")
+                load_span = langfuse_span("agent.archive.load_summary", as_type="retriever")
                 try:
                     row = await db.fetch_one(
                         "SELECT summary_text, topic FROM session_summaries WHERE session_id = :session_id",
@@ -779,7 +778,7 @@ class AgentOrchestrator:
 
                 # 优先走 Kafka
                 from backend.services.kafka_producer import kafka_producer
-                kafka_span = langfuse_span(lf_trace, "agent.archive.kafka_publish", as_type="chain")
+                kafka_span = langfuse_span("agent.archive.kafka_publish", as_type="chain")
                 try:
                     published = await kafka_producer.publish_archive(
                         user_id=user_id,
@@ -797,7 +796,7 @@ class AgentOrchestrator:
                     return
 
                 # Fallback: Kafka 不可用时直调
-                es_span = langfuse_span(lf_trace, "agent.archive.es_fallback", as_type="retriever")
+                es_span = langfuse_span("agent.archive.es_fallback", as_type="retriever")
                 try:
                     chunks_indexed = await self.retriever.index_session_memory(
                         user_id=user_id,

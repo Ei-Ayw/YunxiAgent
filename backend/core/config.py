@@ -21,9 +21,11 @@ class Settings(BaseSettings):
     MiniMax_API_KEY: str = ""
     # LLM 默认模型标识
     DEFAULT_MODEL: str = "MiniMax-M3"
-    # MiniMax API 端点(走 OpenAI Responses 协议,非 Anthropic 协议)
-    MiniMax_BASE_URL: str = "https://api.minimaxi.com"
-    MiniMax_RESPONSES_PATH: str = "/v1/responses"
+    # MiniMax API 端点(走 Anthropic 兼容层 /anthropic,该层完全支持 tools + tool_use + tool_result)
+    # 2026-06-06 之前曾切到 /v1/responses (OpenAI Responses),实测该端点不开放 FC,改用 /anthropic
+    # 注意: anthropic SDK 会自动在 base_url 后拼 /v1/messages,所以 base_url 要带 /anthropic
+    MiniMax_BASE_URL: str = "https://api.minimaxi.com/anthropic"
+    MiniMax_ANTHROPIC_PATH: str = "/v1/messages"
     # 持久化存储目录（使用绝对路径，避免受启动目录影响）
     DATA_DIR: str = str(BASE_DIR / "data")
     # 语义化技能目录 (基于 SKILL.md 的文件夹)
