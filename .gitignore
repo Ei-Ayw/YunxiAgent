@@ -48,3 +48,5 @@ backend/data/
 langfuse*.md
 *-creds.md
 *-credentials.md
+
+logs/
