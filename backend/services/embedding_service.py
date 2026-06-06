@@ -194,14 +194,15 @@ class EmbeddingService:
 
             async with self._semaphore:
                 # 批量嵌入也包一个 embedding 观测
-                emb_batch_cm = langfuse_generation(
+                # P-2: 改用 Proxy 风格 .end() 而非 __enter__/__exit__ (langfuse_generation
+                # 已返 SpanProxy, no-op 路径返 _NoOpHandle 也没有 __enter__)
+                emb_batch = langfuse_generation(
                     "embedding.batch",
                     model=self.model,
                     input={"text_count": len(miss_texts), "total_chars": sum(len(t) for t in miss_texts)},
                     metadata={"embedding.batch_size": len(miss_texts)},
                     as_type="embedding",
                 )
-                emb_batch = emb_batch_cm.__enter__()
                 try:
                     def _call_batch():
                         return self.client.embeddings.create(model=self.model, input=miss_texts)
@@ -240,7 +241,7 @@ class EmbeddingService:
                         emb_batch.end()
                 finally:
                     try:
-                        emb_batch_cm.__exit__(None, None, None)
+                        emb_batch.end()  # 兜底: 路径异常时再 end 一次 (Proxy 会去重)
                     except Exception:
                         pass
 
@@ -252,14 +253,14 @@ class EmbeddingService:
             for i in range(retries):
                 try:
                     # 包一个 embedding 类型的 generation 观测
-                    emb_gen = langfuse_generation(
+                    # P-2: 改用 Proxy 风格 .end() 而非 __enter__/__exit__
+                    emb_span = langfuse_generation(
                         "embedding.call",
                         model=self.model,
                         input={"text_chars": len(text)},
                         metadata={"embedding.text_hash": text_hash, "embedding.attempt": i + 1},
                         as_type="embedding",
                     )
-                    emb_span = emb_gen.__enter__()
                     try:
                         def _call(): return self.client.embeddings.create(model=self.model, input=text)
                         start_ts = time.perf_counter()
