@@ -44,10 +44,13 @@ class ZhipuLLMProvider(BaseLLMProvider):
         """
         将 OpenAI Chat 风格 messages 转换为 MiniMax Responses 协议的 input[] 格式。
 
-        - role in {user, assistant, tool} → 保留
-        - role == system → 合并到 instructions (调用方传)
-        - role == assistant 含 tool_calls → 本轮未实现 MiniMax tool,剥离并 warn
-        - role == tool → 转 user 消息附带 tool_call_id 信息(MiniMax 不识别 tool role)
+        MiniMax-M3 Function Calling 限制 (实测):
+        - /v1/responses 端点不暴露 Function Calling 协议,服务端用预置工具 (web_search /
+          web_extraction / respond) 自动决定调用,无法注册外部工具
+        - 我们工程侧的 ReAct 工具链路在该模型上**不可用**——agent_orchestrator
+          的 tool_calls 上下文会被降级为文本描述传给 LLM
+        - tool role → 转 user 消息,内容包裹为 "<tool_result>...</tool_result>"
+        - system → 合并到 instructions
         """
         cleaned: List[Dict[str, Any]] = []
         saw_assistant_with_tool_calls = False
@@ -63,17 +66,16 @@ class ZhipuLLMProvider(BaseLLMProvider):
             content_str = content if isinstance(content, str) else ("" if content is None else str(content))
 
             if role == "system":
-                # system 不进 input[],调用方会把这些并到 instructions
-                continue
+                continue  # 合并到 instructions
 
             if role == "tool":
-                # MiniMax Responses 不识别 tool role,降级为 user
+                # MiniMax Responses: tool result 包成 user 消息 + <tool_result> 包裹
                 tcid = m.get("tool_call_id", "")
                 nm = m.get("name", "")
-                prefix = f"[tool_result for {nm}#{tcid}] " if nm or tcid else "[tool_result] "
+                tag = f"[tool_result for {nm}#{tcid}] " if nm or tcid else "[tool_result] "
                 cleaned.append({
                     "role": "user",
-                    "content": prefix + (content_str or ""),
+                    "content": f"{tag}<tool_result>\n{content_str or ''}\n</tool_result>",
                 })
                 continue
 
@@ -83,22 +85,33 @@ class ZhipuLLMProvider(BaseLLMProvider):
                 continue
 
             if role == "assistant":
-                if m.get("tool_calls"):
+                tool_calls = m.get("tool_calls")
+                if tool_calls:
+                    # P-2: MiniMax-M3 不支持外部 tool_calls,把 tool_calls 序列化进
+                    # assistant content 作为历史记录(让 LLM 看到"上一轮我调用了这些"),
+                    # 而不是丢弃
                     saw_assistant_with_tool_calls = True
-                    # 工具调用:本轮未实现,只保留 content
-                    if content_str.strip():
-                        cleaned.append({"role": "assistant", "content": content_str})
+                    blocks: List[str] = []
+                    for tc in tool_calls:
+                        fn = tc.get("function") or {}
+                        name = fn.get("name", "")
+                        args = fn.get("arguments", "{}")
+                        if not isinstance(args, str):
+                            args = json.dumps(args, ensure_ascii=False)
+                        blocks.append(f"[调用工具: {name}({args})]")
+                    text_part = content_str.strip()
+                    joined = ("\n".join(blocks)) if not text_part else (text_part + "\n" + "\n".join(blocks))
+                    cleaned.append({"role": "assistant", "content": joined})
                     continue
                 cleaned.append({"role": "assistant", "content": content_str})
                 continue
 
         if saw_assistant_with_tool_calls:
-            logger.warning(
-                "[LLM] 输入含 assistant.tool_calls,但 MiniMax Function Calling 暂未实现,"
-                "tool_calls 已被剥离,只保留 text content。ReAct 工具调用链路会受影响。"
+            logger.debug(
+                "[LLM] 输入含 assistant.tool_calls,MiniMax-M3 不支持外部 Function Calling,"
+                "tool_calls 已降级为 assistant content 文本描述。"
             )
 
-        # 兜底:不能让 input 为空
         if not cleaned:
             cleaned.append({"role": "user", "content": "请继续。"})
 
@@ -226,6 +239,120 @@ class ZhipuLLMProvider(BaseLLMProvider):
         text = await asyncio.to_thread(_collect)
         return {"content": (text or "").strip()}
 
+    # -------------------------- MiniMax Responses 工具协议适配 --------------------------
+    @staticmethod
+    def _convert_tools_to_responses(tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """
+        把 OpenAI Chat 风格的 tools [{type:function, function:{name, description, parameters}}]
+        转 OpenAI Responses 风格 [{type: function, name, description, parameters, strict}]
+
+        实测: MiniMax 接受 OpenAI Responses 格式,字段基本一致,只是外层从 function 提到顶层
+        """
+        converted: List[Dict[str, Any]] = []
+        for t in tools or []:
+            if not isinstance(t, dict):
+                continue
+            if t.get("type") == "function" and isinstance(t.get("function"), dict):
+                fn = t["function"]
+                converted.append({
+                    "type": "function",
+                    "name": fn.get("name", ""),
+                    "description": fn.get("description", ""),
+                    "parameters": fn.get("parameters", {"type": "object", "properties": {}}),
+                })
+            else:
+                # 兜底: 原样传(其他类型如 MCP)
+                converted.append(t)
+        return converted
+
+    @staticmethod
+    def _build_tool_calling_guide(tools: List[Dict[str, Any]]) -> str:
+        """
+        生成 system 提示词告诉 LLM 怎么输出 tool_call。
+
+        MiniMax-M3 实测接受这种 XML 风格:
+            <tool_call>
+            {"name": "function_name", "arguments": {...}}
+            </tool_call>
+
+        tool_result (从 history 来) 用 <tool_result>...</tool_result> 包裹
+        """
+        lines = [
+            "## 工具调用约定 (Tool Calling Convention)",
+            "",
+            "当你需要调用工具时,**严格按以下格式** 输出(只输出一对 `<tool_call>...</tool_call>` 标签,JSON 写在中间):",
+            "",
+            "<tool_call>",
+            '{"name": "<function_name>", "arguments": {...}}',
+            "</tool_call>",
+            "",
+            "调用前先简短说明你的意图(1-2 句),然后立即输出 tool_call。",
+            "调用多个工具时,按依赖顺序逐个输出(每对 <tool_call> 单独一行)。",
+            "如果工具结果 (包裹在 <tool_result>...</tool_result> 里) 已在历史中,基于它继续推理。",
+            "",
+            "可用工具列表:",
+        ]
+        for t in tools or []:
+            if not isinstance(t, dict):
+                continue
+            fn = t.get("function") or {}
+            name = fn.get("name", "?")
+            desc = fn.get("description", "")
+            lines.append(f"- **{name}**: {desc}")
+            params = fn.get("parameters") or {}
+            props = params.get("properties") or {}
+            if props:
+                for pname, p in props.items():
+                    ptype = p.get("type", "?")
+                    pdesc = p.get("description", "")
+                    lines.append(f"  - `{pname}` ({ptype}): {pdesc}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _extract_tool_calls(text: str, call_idx_start: int = 0) -> List[Dict[str, Any]]:
+        """
+        从 LLM 完整输出文本中正则提取 <tool_call>...</tool_call> 块,
+        转成 OpenAI Chat 风格 tool_calls list。
+
+        每块内容: {"name": "fn_name", "arguments": {...}}
+        转: {"id": "call_<idx>", "type": "function", "function": {"name": ..., "arguments": ...}}
+
+        解析失败时把整段 text 放进第一个 tool_call.arguments(让上层能看到原始 LLM 输出)
+        """
+        import re
+        pattern = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+        matches = pattern.findall(text or "")
+        if not matches:
+            return []
+        results: List[Dict[str, Any]] = []
+        for i, raw_json in enumerate(matches):
+            try:
+                obj = json.loads(raw_json)
+            except Exception:
+                # 解析失败:把整段原始文本作为 arguments
+                results.append({
+                    "id": f"call_{call_idx_start + i}",
+                    "type": "function",
+                    "function": {
+                        "name": "<unparsed>",
+                        "arguments": raw_json.strip(),
+                    },
+                })
+                continue
+            name = obj.get("name", "")
+            args = obj.get("arguments", {})
+            if not isinstance(args, str):
+                args = json.dumps(args, ensure_ascii=False)
+            results.append({
+                "id": f"call_{call_idx_start + i}",
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": args,
+                },
+            })
+        return results
+
     # -------------------------- 流式 chat_stream --------------------------
     async def chat_stream(
         self, messages: List[Dict[str, str]], **kwargs
@@ -241,9 +368,13 @@ class ZhipuLLMProvider(BaseLLMProvider):
 
         tools = kwargs.get("tools")
         if tools:
+            # P-2: MiniMax-M3 不支持外部 Function Calling 协议,工程侧 ReAct 工具链路
+            # 在该模型上暂不可用。这里记录 warn,tools 不会被传给 API,LLM 会忽略。
+            # _sanitize_messages 已经把 assistant.tool_calls 降级为文本描述
+            # (LLM 仍能在历史中看到上一轮工具调用意图,但不会自动调外部工具)。
             logger.warning(
-                "[LLM.chat_stream] 收到 tools 参数,但 MiniMax Function Calling 暂未实现,"
-                "tools 会被忽略。Agent 编排器应已剥离 tool_calls 上下文,这里只是兜底。"
+                f"[LLM.chat_stream] 收到 {len(tools)} 个 tools,但 MiniMax-M3 不支持外部 Function Calling,"
+                "tools 不会被传给 API。Agent 编排器应已降级处理。"
             )
 
         safe_messages = self._sanitize_messages(messages)
@@ -271,20 +402,18 @@ class ZhipuLLMProvider(BaseLLMProvider):
         max_retries = self.max_retries
         retry_delay = self.retry_backoff
 
-        retry_cm = langfuse_span(
+        retry_span = langfuse_span(
             "llm.retry",
             as_type="chain",
             metadata={"llm.model": model, "llm.max_retries": max_retries, "llm.provider": "MiniMax"},
         )
-        retry_span = retry_cm.__enter__()
         try:
             for attempt in range(max_retries):
-                attempt_span_cm = langfuse_span(
+                attempt_span = langfuse_span(
                     f"llm.attempt.{attempt+1}",
                     as_type="chain",
                     metadata={"llm.attempt": attempt + 1},
                 )
-                attempt_span = attempt_span_cm.__enter__()
                 try:
                     logger.info(f"[LLM] MiniMax 发起请求 (尝试 {attempt+1}/{max_retries}): model={model}")
 
@@ -385,6 +514,10 @@ class ZhipuLLMProvider(BaseLLMProvider):
                         ct = estimate_tokens(completion_text)
                         rt = estimate_tokens(reasoning_text)
 
+                    # 一次完整流结束,emit meta + metrics
+                    # P-2: MiniMax-M3 不暴露 Function Calling,所以这里不再 yield tool_call
+                    # 事件。Agent 编排器 ReAct 工具链路在该模型上不可用。
+
                     yield {
                         "type": "meta",
                         "finish_reason": finish_reason,
@@ -440,11 +573,11 @@ class ZhipuLLMProvider(BaseLLMProvider):
                     return
                 finally:
                     try:
-                        attempt_span_cm.__exit__(None, None, None)
+                        attempt_span.end()
                     except Exception:
                         pass
         finally:
             try:
-                retry_cm.__exit__(None, None, None)
+                retry_span.end()
             except Exception:
                 pass
