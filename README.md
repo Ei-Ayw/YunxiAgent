@@ -13,9 +13,8 @@
 - 📊 **Langfuse 可观测性** — 全链路 trace + token + cost(配齐 4 个 env 才启用)
 - 📨 **Kafka 异步归档** — 对话写完异步落 ES,前端零等待
 - 🔐 **JWT 鉴权** — HS256,`backend/api/dependencies.py:get_current_user` 注入
-- 🤖 **LLM: MiniMax-M3** — OpenAI Responses 协议,流式 SSE + 思维链
+- 🤖 **LLM: MiniMax-M3** — Anthropic SDK 兼容层 `/anthropic`,流式 SSE + 思维链,**FC 链路打通**(1M 上下文)
 - 📥 **嵌入仍走智谱** — `embedding-3`,2048 维,跟历史 ES schema 对齐
-- ⚠️ **MiniMax-M3 Function Calling 受限** — `/v1/responses` 不暴露外部 tool 注册,服务端预置 web_search/web_extraction,**Agent ReAct 工具链路在当前模型上不可用**,纯 chat 流 OK。换支持 FC 的模型(OpenAI / Anthropic / 智谱)即可恢复
 
 ## 快速开始(5 分钟)
 
@@ -272,13 +271,13 @@ yunxiAgent/
 
 ## LLM 切换说明(2026-06-06)
 
-chat 路径已从智谱 GLM-4 切到 **MiniMax-M3**(OpenAI Responses 协议)。
+chat 路径已从智谱 GLM-4 切到 **MiniMax-M3**(Anthropic SDK 兼容层 `/anthropic`)。
 
 - Provider 类名 `ZhipuLLMProvider` **保留** 以避免 4 个调用方改动,内部实现已替换
 - embedding **仍走智谱** `embedding-3`(跟历史 ES schema 维度对齐)
-- MiniMax Function Calling 暂未实现,带 `tool_calls` 的 assistant 消息会被剥离并 warn
-  - 影响: Agent ReAct 工具调用链路暂不可用,纯 chat 流正常
-- 已知依赖: backend 需装 `sniffio / pyyaml / python-multipart / greenlet`(隐式依赖)
+- **Function Calling 链路打通**: 走 `/anthropic` 端点(MiniMax 官方提供的 Anthropic API 兼容层),完整支持 `tools` + `tool_use` + `tool_result` content blocks。LLM 主动调工具 → 后端执行本地工具(在 `data/mcp.json` / `services/tools/` / MCP 子进程)→ 结果回传 LLM。`scripts/fc_test.py` 验证
+- **上下文窗口 1,000,000**(官方文档)
+- 已知依赖: backend 需装 `sniffio / pyyaml / python-multipart / greenlet`(隐式依赖),以及 `anthropic>=0.40.0`(`requirements.txt` 已加)
 
 ---
 
