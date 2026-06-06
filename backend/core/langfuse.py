@@ -49,6 +49,7 @@ from backend.core.logger import logger
 # 元 / 1M tokens（与 Langfuse 注册价同步: USD/token = 元/1M / 7.2 / 1,000,000)
 # ---------------------------------------------------------------------------
 PRICE_TABLE: Dict[str, tuple] = {
+    "MiniMax-M3": (0.0, 0.0),       # 2026-06-06: MiniMax 内部不返 cost,占位免费避免虚高
     "glm-4-flash": (0.0, 0.0),       # 免费档(避免默认走 _default 虚高 cost)
     "glm-4.7-flash": (0.0, 0.0),
     "glm-4.7": (2.0, 8.0),
@@ -332,6 +333,97 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # Trace / Span / Generation —— 适用于 async generator 场景
 # v3 中 trace 是隐式创建的;session_id/user_id 通过 update_current_trace 设置
+class _LangfuseSpanProxy:
+    """
+    包装 @contextmanager 返的 _GeneratorContextManager,让两种用法都正常:
+
+    1. 老用法: `xxx_span = langfuse_span(...); xxx_span.end()`
+       - __init__ 立即调 cm.__enter__() 拿到真实 span(或 _NoOpHandle)
+       - .end() 触发 cm.__exit__(None, None, None)
+
+    2. 新用法: `with langfuse_span(...) as s: s.end()`
+       - __enter__ 返 self,__exit__ 转调 cm.__exit__
+
+    3. 第三种: 忘了调 end 也没事——__del__ 兜底
+
+    解决了 v3 升级 + Langfuse 真实 client 启用后老代码"xxx_span.end()" 报
+    AttributeError 因为 xxx_span 是 _GeneratorContextManager 而不是真实 span 的问题。
+    """
+    __slots__ = ("_cm", "_handle", "_closed", "_exc_info")
+
+    def __init__(self, cm):
+        self._cm = cm
+        self._handle = None
+        self._closed = False
+        self._exc_info = ()
+        try:
+            raw = cm.__enter__()
+            # 关键: 用 _wrap_compat 给 v3 真实对象注入 set_level/set_metadata/
+            # set_usage/set_output/set_cost 等向后兼容方法,否则调用方 .set_level
+            # 在 LangfuseGeneration 上会 AttributeError。
+            self._handle = _wrap_compat(raw)
+        except Exception as e:
+            logger.debug(f"langfuse Proxy __enter__ 失败: {e}")
+            self._handle = _NoOpHandle()
+
+    def end(self, output=None, metadata=None, level=None, status_message=None):
+        """显式结束: 透传 update + 触发 cm.__exit__"""
+        if self._closed:
+            return
+        self._closed = True
+        # 兼容 v3 update 签名
+        if self._handle is not None and not isinstance(self._handle, _NoOpHandle):
+            try:
+                upd_kwargs = {}
+                if output is not None:
+                    upd_kwargs["output"] = output
+                if metadata is not None:
+                    upd_kwargs["metadata"] = metadata
+                if level is not None:
+                    upd_kwargs["level"] = level
+                if status_message is not None:
+                    upd_kwargs["status_message"] = status_message
+                if upd_kwargs:
+                    self._handle.update(**upd_kwargs)
+            except Exception:
+                pass
+        try:
+            self._cm.__exit__(*self._exc_info)
+        except Exception as e:
+            logger.debug(f"langfuse Proxy __exit__ 失败 (已吞): {e}")
+
+    # 兼容 with 协议
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if exc_type is not None:
+            self._exc_info = (exc_type, exc_val, exc_tb)
+        self.end()
+        return False  # 不吞异常
+
+    def __del__(self):
+        # 兜底: 用户忘记 end 也不泄漏
+        if not self._closed:
+            try:
+                self.end()
+            except Exception:
+                pass
+
+    # 透传所有方法给 _handle(让 .set_metadata / .set_output / .set_usage / 等也工作)
+    def __getattr__(self, name):
+        # __slots__ 类没有 __dict__,直接用 object.__getattribute__ 取 slot
+        if name in ("_cm", "_handle", "_closed", "_exc_info"):
+            raise AttributeError(name)
+        try:
+            handle = object.__getattribute__(self, "_handle")
+        except AttributeError:
+            raise AttributeError(name)
+        if handle is None:
+            raise AttributeError(name)
+        return getattr(handle, name)
+
+
 # ---------------------------------------------------------------------------
 class _NoOpHandle:
     """Langfuse 禁用或调用失败时的占位对象,所有方法都是 no-op。"""
@@ -556,7 +648,6 @@ def _set_observation_error(obs, exc: BaseException) -> None:
         pass
 
 
-@contextmanager
 def langfuse_span(
     name: str,
     input=None,
@@ -566,17 +657,16 @@ def langfuse_span(
     status_message: Optional[str] = None,
     _parent_unused=None,
 ):
-    """子 span 上下文管理器。
-
-    P0-2: __exit__ 接收 exc_info,异常时把 level=ERROR + status_message 写入 observation。
+    """子 span,直接返回 _LangfuseSpanProxy:
+    - 老用法 `s = langfuse_span(...); s.end()` 正常
+    - 新用法 `with langfuse_span(...) as s:` 正常
+    - P0-2: 异常时把 level=ERROR + status_message 写入 observation
     """
     if not _ENABLED or _client is None:
-        yield _NoOpHandle()
-        return
+        # no-op 模式: 直接返 NoOpHandle(已支持 .end() / __enter__ 等)
+        return _NoOpHandle()
 
     span_cm = None
-    entered = False
-    exc_info: tuple = ()
     try:
         span_cm = _client.start_as_current_observation(
             name=name,
@@ -586,30 +676,13 @@ def langfuse_span(
             level=level,
             status_message=str(status_message)[:500] if status_message else None,
         )
-        span = span_cm.__enter__()
-        entered = True
-        try:
-            yield _wrap_compat(span)
-        except BaseException as _yield_exc:
-            # P0-2: 捕获 with 块抛出的 exc,塞 exc_info
-            exc_info = (type(_yield_exc), _yield_exc, _yield_exc.__traceback__)
-            try:
-                _set_observation_error(span, _yield_exc)
-            except Exception:
-                pass
-            raise
-        finally:
-            if entered and span_cm is not None:
-                try:
-                    span_cm.__exit__(*exc_info)
-                except Exception as e:
-                    logger.debug(f"langfuse_span __exit__ 失败 (已吞): {e}")
+        # 真正的 Proxy 包装: __init__ 自动 __enter__, .end() 自动 __exit__
+        return _LangfuseSpanProxy(span_cm)
     except Exception as e:
         logger.debug(f"langfuse_span 异常: {e}")
-        yield _NoOpHandle()
+        return _NoOpHandle()
 
 
-@contextmanager
 def langfuse_generation(
     name: str,
     model: str,
@@ -620,18 +693,14 @@ def langfuse_generation(
     status_message: Optional[str] = None,
     _parent_unused=None,
 ):
-    """LLM generation 上下文管理器。
-
-    P0-2: __exit__ 接收 exc_info,异常时把 level=ERROR + status_message 写入 observation。
-    input 推荐传完整 messages 列表(便于 Langfuse UI 直接看 prompt 内容)。
+    """LLM generation,直接返回 _LangfuseSpanProxy:
+    - 老用法 `g = langfuse_generation(...); g.end()` 正常
+    - 新用法 `with langfuse_generation(...) as g:` 正常
+    - input 推荐传完整 messages 列表(便于 Langfuse UI 直接看 prompt 内容)
     """
     if not _ENABLED or _client is None:
-        yield _NoOpHandle()
-        return
+        return _NoOpHandle()
 
-    gen_cm = None
-    entered = False
-    exc_info: tuple = ()
     try:
         gen_cm = _client.start_as_current_observation(
             name=name,
@@ -642,27 +711,10 @@ def langfuse_generation(
             level=level,
             status_message=str(status_message)[:500] if status_message else None,
         )
-        gen = gen_cm.__enter__()
-        entered = True
-        try:
-            yield _wrap_compat(gen)
-        except BaseException as _yield_exc:
-            # P0-2: 捕获 with 块抛出的 exc,塞 exc_info
-            exc_info = (type(_yield_exc), _yield_exc, _yield_exc.__traceback__)
-            try:
-                _set_observation_error(gen, _yield_exc)
-            except Exception:
-                pass
-            raise
-        finally:
-            if entered and gen_cm is not None:
-                try:
-                    gen_cm.__exit__(*exc_info)
-                except Exception as e:
-                    logger.debug(f"langfuse_generation __exit__ 失败 (已吞): {e}")
+        return _LangfuseSpanProxy(gen_cm)
     except Exception as e:
         logger.debug(f"langfuse_generation 异常: {e}")
-        yield _NoOpHandle()
+        return _NoOpHandle()
 
 
 # ---------------------------------------------------------------------------
