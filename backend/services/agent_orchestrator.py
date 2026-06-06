@@ -820,6 +820,12 @@ class AgentOrchestrator:
 
         except Exception as e:
             err_msg = str(e)
-            if 'archive_span' in dir():
-                archive_span.set_level(level="ERROR", status_message=err_msg[:500])
-            logger.warning(f"历史记忆归档失败 [{session_id[:8]}]: {err_msg}")
+            # 修复: 之前用 `if 'archive_span' in dir():` 是闭包 bug,
+            # dir() 永远返回模块作用域所有 name,这个判断恒为 True。
+            # 真正意图是"如果调用方传了 archive_span 就标 ERROR"。
+            if archive_span is not None:
+                try:
+                    archive_span.set_level(level="ERROR", status_message=err_msg[:500])
+                except Exception:
+                    pass
+            logger.exception(f"历史记忆归档失败 [{session_id[:8]}]: {err_msg}")

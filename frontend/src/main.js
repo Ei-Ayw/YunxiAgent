@@ -36,6 +36,29 @@ import './assets/styles/global.css'
 
 const app = createApp(App)
 
+// P0-修复: 全局 errorHandler 兜底,防止子组件 throw 时 <router-view> 白屏。
+// 报错时弹出 ElMessage.toast 而非无声崩溃。
+app.config.errorHandler = (err, instance, info) => {
+  // eslint-disable-next-line no-console
+  console.error('[Vue Global Error]', err, info)
+  try {
+    ElMessage.error(`组件错误: ${err?.message || String(err)}`)
+  } catch (_) {
+    /* ElMessage 不可用时忽略 */
+  }
+}
+
+// P0-修复: 全局未处理 Promise rejection 兜底(异步组件 throw 不走 errorHandler)
+window.addEventListener('unhandledrejection', (event) => {
+  // eslint-disable-next-line no-console
+  console.error('[Unhandled Promise Rejection]', event.reason)
+  try {
+    ElMessage.error(`异步错误: ${event.reason?.message || String(event.reason)}`)
+  } catch (_) {
+    /* ignore */
+  }
+})
+
 app.use(createPinia())
 app.use(router)
 
