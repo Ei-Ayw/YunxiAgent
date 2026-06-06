@@ -1,35 +1,72 @@
 # YunxiAgent
 
-> Vue 3 + FastAPI 全栈 AI Agent,集成 Langfuse 可观测性、MCP 工具、语义化技能、三层记忆系统。
+> Vue 3 + FastAPI 全栈 AI Agent,集成 Langfuse 可观测性、MCP 工具、语义化技能、三层记忆系统 + Kafka 异步归档 + JWT 鉴权。
 
-## 🚀 Quickstart (5 分钟)
+**当前版本**: master @ 4a52f52 · 后端 FastAPI (Python 3.9) · 前端 Vue 3 + Element Plus · LLM: MiniMax-M3
 
-### 1. 准备环境
-- **Python**: 3.11+
-- **Node.js**: 20+
-- **Docker / Docker Compose** (推荐,用于 PG + Redis + ES + Kafka)
-- **智谱 API Key**: https://open.bigmodel.cn 注册
+## 特性
 
-### 2. 拉起基础设施
+- 🧠 **三层记忆** — PostgreSQL(持久化) + Redis(session cache / 限流 / 幂等) + Elasticsearch(历史记忆 BM25 + 向量)
+- 🔌 **MCP 工具** — 通过 `data/mcp.json` 配置 stdio 子进程,Agent 自动发现并调用
+- 📚 **语义化技能** — 把 `data/skills/<name>/SKILL.md` 装入系统提示词
+- 🛡 **生产中间件** — RequestId 注入、Idempotency 5min TTL、RateLimit 60 req/min、CircuitBreaker 30s open
+- 📊 **Langfuse 可观测性** — 全链路 trace + token + cost(配齐 4 个 env 才启用)
+- 📨 **Kafka 异步归档** — 对话写完异步落 ES,前端零等待
+- 🔐 **JWT 鉴权** — HS256,`backend/api/dependencies.py:get_current_user` 注入
+- 🤖 **LLM: MiniMax-M3** — OpenAI Responses 协议,流式 SSE + 思维链
+- 📥 **嵌入仍走智谱** — `embedding-3`,2048 维,跟历史 ES schema 对齐
+
+## 快速开始(5 分钟)
+
+### 前置依赖
+
+- **Python 3.9+** (本地实测 3.9.6,SQLAlchemy asyncpg 必需)
+- **Node.js 20+**
+- **Docker / Docker Compose**
+- **MiniMax API Key**: https://api.minimaxi.com 注册
+- **智谱 API Key** (用于 embedding): https://open.bigmodel.cn 注册
+
+### 1. 拉起基础设施(全栈)
+
+```bash
+docker compose up -d
+# 起: elasticsearch + redis(standalone) + postgres + kafka + kafka-ui
+# 端口: ES 9200 / Redis 16379 / PG 15432 / Kafka 9092 / Kafka-UI 18080
+```
+
+最小栈(只要 PG + Redis):
 ```bash
 docker compose up -d postgres redis
 ```
 
-### 3. 复制环境变量并填入真实 Key
+Kafka-UI 入口: http://localhost:18080
+
+### 2. 配 .env
+
 ```bash
 cp .env.example .env
-# 编辑 .env,把 ZHIPU_API_KEY / LANGFUSE_* 填好
+# 编辑 .env:
+#   - MiniMax_API_KEY (chat, 必填)
+#   - ZHIPU_API_KEY  (embedding, 必填)
+#   - LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY / LANGFUSE_BASE_URL (可选)
+#     默认 region: https://jp.cloud.langfuse.com (日本)
 ```
 
-### 4. 后端
+### 3. 启后端
+
 ```bash
 cd backend
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn backend.main:app --reload --port 8000
+# 装完需补几个隐式依赖(本机实测):
+pip install sniffio pyyaml python-multipart greenlet
+uvicorn backend.main:app --host 0.0.0.0 --port 8000
 ```
 
-### 5. 前端
+或一行:`make dev-be`
+
+### 4. 启前端
+
 ```bash
 cd frontend
 npm install
@@ -37,98 +74,238 @@ npm run dev
 # 打开 http://localhost:5173
 ```
 
-## 🏗 架构
+或:`make dev-fe`
+
+### 5. 健康检查
+
+```bash
+make health
+# 期望: 后端 200 / 前端 200
+```
+
+---
+
+## 架构
 
 ```mermaid
 flowchart LR
   User[浏览器/Vue 3] -->|HTTP/SSE| FastAPI
-  FastAPI -->|依赖注入| Orchestrator[Agent 编排器]
-  Orchestrator --> LLM[智谱 GLM-4]
+  FastAPI -->|中间件链| Orchestrator[Agent 编排器]
+  Orchestrator --> LLM[MiniMax-M3<br/>OpenAI Responses]
   Orchestrator --> Memory[三层记忆]
   Memory -->|PG| Postgres
   Memory -->|Redis| Redis
   Memory -->|ES 检索| Elasticsearch
   Orchestrator --> Tools[MCP / 技能]
   Orchestrator --> Langfuse[(Langfuse Cloud)]
+  Embed[智谱 embedding-3] -->|2048 维| ES
   Kafka[Kafka Archive Worker] -.->|异步归档| ES
+  KafkaUI[Kafka UI :18080] -.->|观察| Kafka
 ```
 
-数据流(单次对话):
-1. 用户提交 prompt → 前端 → `/api/v1/chat/stream`
-2. FastAPI 调编排器,编排器从三层记忆拼上下文
-3. 智谱 LLM 流式返回 → SSE 推送前端
-4. 中间件做限流 / 熔断 / 幂等 (B-8/B-9)
-5. Langfuse 记录 trace + token + cost
-6. Kafka 异步归档到 ES
+## 数据流(单轮对话)
 
-## 📁 目录
+1. 用户提交 prompt → 前端 → `POST /api/v1/chat/stream`
+2. FastAPI 中间件链:RequestId → Idempotency → RateLimit → CircuitBreaker
+3. 编排器从三层记忆拼上下文(系统提示词 + skill + 短期 session cache + 长期 ES 检索)
+4. MiniMax-M3 流式返回 → SSE 事件推前端(`text` / `trace` / `tool_result` / `status` / `metrics`)
+5. Langfuse 记录 trace + token + cost
+6. 写消息到 PG(session 行 + messages 行)
+7. Kafka 异步归档到 ES(`memory.archive` topic)
+
+---
+
+## API 端点(共 20 个)
+
+所有 `/api/v1/*` 端点都需要 `Authorization: Bearer <JWT>` 头(除了 `auth/register` / `auth/login` 与 `/docs` / `/openapi.json`)。JWT 通过 `POST /api/v1/auth/login` 获取。
+
+| 模块 | Method | Path | 说明 |
+|------|--------|------|------|
+| auth | POST | /api/v1/auth/register | 注册新用户,返回 JWT |
+| auth | POST | /api/v1/auth/login | 登录(简化版:凭 username 颁发 token),返回 JWT |
+| user | GET | /api/v1/user/list | 获取所有用户列表 |
+| user | POST | /api/v1/user/create | 创建新用户 |
+| user | POST | /api/v1/user/{user_id}/avatar | 上传用户头像(5MB + MIME 白名单) |
+| user | GET | /api/v1/user/{user_id}/profile | 获取用户详细配置 |
+| user | PUT | /api/v1/user/{user_id}/profile | 更新用户信息 |
+| skill | GET | /api/v1/skill/list | 列出 `data/skills/` 下所有 SKILL.md |
+| skill | POST | /api/v1/skill/reload | 手动重载技能 + MCP |
+| skill | GET | /api/v1/skill/mcp/status | 查看 MCP server 连接状态 |
+| skill | GET | /api/v1/skill/tools | 列出所有已注册工具 schema |
+| chat | GET | /api/v1/chat/sessions | 获取当前用户所有会话 |
+| chat | POST | /api/v1/chat/session | 创建新会话 |
+| chat | GET | /api/v1/chat/session/{session_id}/messages | 加载会话历史消息(分页 limit/offset) |
+| chat | DELETE | /api/v1/chat/session/{session_id} | 删除会话 |
+| chat | DELETE | /api/v1/chat/sessions | 清空当前用户全部会话 |
+| chat | POST | /api/v1/chat/stream | **SSE 流式对话**(核心接口) |
+| chat | POST | /api/v1/chat/session/{session_id}/feedback | 提交反馈(rating + comment + trace_id) |
+| misc | GET | /docs | FastAPI Swagger UI |
+| misc | GET | /openapi.json | OpenAPI schema |
+
+健康检查在 `/`(GET),带 DB/Redis ping。
+
+---
+
+## 目录结构
 
 ```
 yunxiAgent/
-├── backend/                 # FastAPI 后端
-│   ├── api/v1/             # 路由层
-│   ├── core/               # 配置 / 日志 / 鉴权
-│   ├── services/           # 业务编排 (memory / llm / mcp)
-│   ├── models/             # Pydantic schema
-│   ├── workers/            # Kafka 异步归档 worker
-│   └── main.py             # FastAPI app + lifespan
-├── frontend/                # Vue 3 + Element Plus 前端
-│   ├── src/
-│   │   ├── api/            # fetch 封装
-│   │   ├── components/     # 业务组件
-│   │   ├── stores/         # Pinia 状态
-│   │   ├── views/          # 页面
-│   │   └── router/         # Vue Router
-│   └── vite.config.js
-├── tests/                   # pytest 单元 / 集成
+├── backend/                          # FastAPI 后端
+│   ├── api/
+│   │   ├── v1/                       # 路由层 (auth / user / skill / chat)
+│   │   ├── middleware.py             # 5 个中间件
+│   │   ├── rate_limiter.py           # B-8 限流
+│   │   ├── idempotency.py            # B-9 幂等
+│   │   └── dependencies.py           # JWT 鉴权 + ctx
+│   ├── core/                         # 配置 / 日志 / Langfuse / token
+│   │   ├── config.py
+│   │   ├── logger.py
+│   │   ├── langfuse.py
+│   │   ├── token_budget.py
+│   │   ├── token_counter.py
+│   │   └── interfaces/               # 抽象基类 (LLM / Cache / VectorStore)
+│   ├── services/                     # 业务编排
+│   │   ├── memory/                   # 三层记忆 (database / session_cache / history_retriever)
+│   │   ├── llm_provider/             # zhipu_provider.py (实为 MiniMax 后端)
+│   │   ├── mcp/                      # MCP client + manager
+│   │   ├── tools/                    # Agent 工具集
+│   │   ├── agent_orchestrator.py     # ReAct 主循环
+│   │   ├── skill_manager.py
+│   │   ├── embedding_service.py      # L1+L2 混合缓存 (走智谱)
+│   │   ├── cache_service.py
+│   │   └── kafka_producer.py         # 异步归档 producer
+│   ├── workers/                      # Kafka archive worker
+│   ├── models/                       # Pydantic schema
+│   └── main.py                       # FastAPI app + lifespan
+├── frontend/                         # Vue 3 + Element Plus
+│   └── src/
+│       ├── api/agent.js              # 19 个 fetch 封装
+│       ├── components/{chat,layout}/
+│       ├── stores/                   # Pinia (chat / user / settings)
+│       ├── views/
+│       ├── composables/
+│       └── router/
+├── tests/
+│   ├── unit/                         # 6 个 (embedding / idempotency / kafka / memory / rate_limit / token)
+│   ├── integration/test_api.py       # 跟 TestClient fixture 不兼容,需手动跑
+│   ├── chaos/scenarios.md            # Chaos Mesh 演练清单
+│   └── load/                         # Locust 压测 + 基线报告
 ├── docker-compose.yml
+├── Makefile
 ├── .env.example
+├── docs/
+│   ├── architecture.md               # 架构快照
+│   └── superpowers/
+│       ├── specs/                    # 设计 spec
+│       └── plans/                    # 实施 plan
+├── scripts/                          # smoke_test.py / seed.py / healthcheck.sh
 └── README.md
 ```
 
-## ⚙️ 环境变量
+---
 
-完整列表见 [.env.example](.env.example)。**生产环境** 必须设置:
-- `ZHIPU_API_KEY`
-- `DATABASE_URL` (PG)
-- `REDIS_URL`
-- `LANGFUSE_*` (可选,用于可观测性)
+## 环境变量
 
-`LANGFUSE_ENVIRONMENT=production` 时,启动会校验必填字段,缺失直接 fail-fast。
+完整列表见 [.env.example](.env.example)。
 
-## 🛠 开发命令
+**必填**:
+- `MiniMax_API_KEY` (chat)
+- `ZHIPU_API_KEY` (embedding)
+- `DATABASE_URL` (PG 异步连接串,默认 `postgresql+asyncpg://yunxi:yunxi_password@localhost:15432/yunxi_agent?ssl=disable`)
+- `REDIS_URL` (默认 `redis://localhost:16379/0`)
 
-```bash
-# 后端 lint
-ruff check backend/
+**可选但推荐**:
+- `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_BASE_URL` / `LANGFUSE_ENVIRONMENT`
+  - 四个都设置才启用 LLM 观测,任一缺失则 no-op
+  - 默认 region: `https://jp.cloud.langfuse.com` (日本)
+- `ES_URL` (默认 `http://localhost:9200`)
+- `KAFKA_ENABLED` (`false` 时 producer 静默)
+- `DATA_DIR` (默认 `data/`)
 
-# 前端 lint
-cd frontend && npm run lint
+`LANGFUSE_ENVIRONMENT=production` 启动会校验必填字段,缺失直接 fail-fast。
 
-# 全栈测试
-cd backend && pytest -v
-cd frontend && npm run test
+---
 
-# 健康检查
-curl http://localhost:8000/api/v1/
-```
+## 中间件默认配置
 
-## 🩹 故障排查
+| 中间件 | 默认值 | 作用 |
+|--------|--------|------|
+| RequestIdMiddleware | 全局 | 注入 `X-Request-Id` 响应头 + 计时 |
+| IdempotencyMiddleware | TTL 300s, in-flight 30s | 同 `Idempotency-Key` 5min 内返缓存结果 |
+| RateLimitMiddleware | 60 req/min, 路径 `/api/v1/chat` | Redis 滑动窗口 |
+| CircuitBreakerMiddleware | OPEN 30s, 5 失败阈值 | 故障隔离,503 |
+| GlobalExceptionMiddleware | 全局 | 兜底异常 → JSON 响应,带 trace_id |
+
+顺序(由内到外):`GlobalException` → `Idempotency` → `RateLimit` → `CircuitBreaker` → `RequestId`
+
+---
+
+## 故障排查
 
 | 现象 | 排查 |
 |------|------|
-| `401 Unauthorized` | 启动时 LANGFUSE/智谱 Key 未配 |
-| SSE 一直 `data: [DONE]` 没内容 | 看后端日志是否有 LLM 调用异常,看 Langfuse trace |
-| 前端连不上后端 | 检查 `VITE_API_BASE_URL` 或 vite.config.js proxy 配置 |
-| 中文乱码 | 检查终端 LANG,后端 .env 没有 DB encoding 问题时改 client_encoding |
+| `401 Unauthorized` | JWT 缺失/过期;重新 `POST /api/v1/auth/login` 拿 token |
+| `403 Forbidden` | session 归属校验失败(别人的 session_id 拒访) |
+| `429 Too Many Requests` | 限流触发,等 60s 或调 `RATE_LIMIT_PER_MINUTE` |
+| `503 Service Unavailable` | 熔断 OPEN(后端连续失败)或限流 fail-closed;看 `X-Request-Id` 找日志 |
+| SSE 一直 `data: [DONE]` 没内容 | 看后端日志 `langfuse_*` trace,或 `langfuse trace_id` 上 Langfuse Cloud 看 |
+| 前端 404 | 检查 vite proxy (`frontend/vite.config.js`) 或 `VITE_API_BASE_URL` |
+| 中文乱码 | DB client_encoding;`.env` 加 `?client_encoding=utf8` |
+| MCP 工具没显示 | 检查 `data/mcp.json` 配置,日志看 `mcp_manager.initialize_all` |
+| Kafka 不归档 | `KAFKA_ENABLED=true` 且 Kafka 容器 healthy;Kafka-UI :18080 观察 |
+| Langfuse 无 trace | 检查 4 个 env 是否全设;启动日志会显示 `Langfuse 初始化完成` / `no-op` |
+| `MiniMax HTTP 400 unknown model` | DEFAULT_MODEL 配错,应该 `MiniMax-M3` |
+| `sniffio / pyyaml / multipart / greenlet` ImportError | 装 venv 后漏装隐式依赖,见"快速开始 step 3" |
 
-## 🔐 安全
+---
 
-- 鉴权:`X-User-Id` header(生产应替换为 JWT)
-- IDOR 防护: 所有 chat 接口强制 user 身份 + session 归属校验
-- 上传: 头像扩展名白名单 + magic bytes 嗅探 + 5MB 限制
-- CORS: 默认 localhost dev 域名,**禁止 `*` + credentials**
+## 安全
 
-## 📄 License
+- **鉴权**: JWT HS256,密钥在 `SECRET_KEY`(默认 `dev-please-change`,**生产必须改**)
+- **IDOR 防护**: 所有 chat 端点强制 `user_id` + `session_id` 归属校验
+- **上传**: 头像白名单(`png/jpeg/webp`)+ magic bytes 嗅探 + 5MB 限制
+- **CORS**: 默认 localhost dev 域名,**禁止 `*` + credentials** 组合
+- **限流**: 60 req/min(可调);超过返 503(限流 fail-closed)或 429
+
+---
+
+## LLM 切换说明(2026-06-06)
+
+chat 路径已从智谱 GLM-4 切到 **MiniMax-M3**(OpenAI Responses 协议)。
+
+- Provider 类名 `ZhipuLLMProvider` **保留** 以避免 4 个调用方改动,内部实现已替换
+- embedding **仍走智谱** `embedding-3`(跟历史 ES schema 维度对齐)
+- MiniMax Function Calling 暂未实现,带 `tool_calls` 的 assistant 消息会被剥离并 warn
+  - 影响: Agent ReAct 工具调用链路暂不可用,纯 chat 流正常
+- 已知依赖: backend 需装 `sniffio / pyyaml / python-multipart / greenlet`(隐式依赖)
+
+---
+
+## 性能与压测
+
+基线报告: [tests/load/BASELINE_REPORT.md](tests/load/BASELINE_REPORT.md)
+Locust 脚本: [tests/load/locustfile.py](tests/load/locustfile.py)
+混沌演练: [tests/chaos/scenarios.md](tests/chaos/scenarios.md)
+
+---
+
+## 开发命令(`make help`)
+
+```bash
+make install   # 装 venv + npm + 拷 .env
+make dev       # 并行起 BE+FE
+make dev-be    # 只起后端
+make dev-fe    # 只起前端
+make test      # 跑 pytest
+make test-cov  # 跑 pytest + 覆盖率
+make lint      # ruff + 前端 lint
+make fmt       # ruff format + 前端 prettier
+make health    # curl 健康检查
+make clean     # 清缓存 / venv / node_modules
+```
+
+---
+
+## License
 
 内部项目
