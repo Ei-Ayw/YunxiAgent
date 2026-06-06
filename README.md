@@ -15,6 +15,7 @@
 - 🔐 **JWT 鉴权** — HS256,`backend/api/dependencies.py:get_current_user` 注入
 - 🤖 **LLM: MiniMax-M3** — OpenAI Responses 协议,流式 SSE + 思维链
 - 📥 **嵌入仍走智谱** — `embedding-3`,2048 维,跟历史 ES schema 对齐
+- ⚠️ **MiniMax-M3 Function Calling 受限** — `/v1/responses` 不暴露外部 tool 注册,服务端预置 web_search/web_extraction,**Agent ReAct 工具链路在当前模型上不可用**,纯 chat 流 OK。换支持 FC 的模型(OpenAI / Anthropic / 智谱)即可恢复
 
 ## 快速开始(5 分钟)
 
