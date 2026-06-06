@@ -351,6 +351,8 @@ export const fetchAgentStream = async (sessionId, prompt, onEvent, signal) => {
       signal: controller.signal,
     })
   } catch (err) {
+    // P1-防御: 无论 AbortError 还是普通网络错误,都先清掉外层 120s 计时器,
+    // 避免 setTimeout 引用已 reject 的 controller,直到 120s 后才释放。
     clearTimeout(timeoutId)
     if (err?.name === 'AbortError' || controller.signal.aborted) {
       const e = new Error('SSE 请求超时或被中止')

@@ -43,20 +43,22 @@ class UpdateUserMemoryTool(BaseTool):
                 "memory_content": {
                     "type": "string",
                     "description": "要记忆的内容，应简洁明了，例如：'用户偏好简洁的技术回答' 或 '用户是XX公司的产品经理'"
-                },
-                "user_id": {
-                    "type": "string",
-                    "description": "用户 ID",
-                    "default": "guest_user"
                 }
+                # P1-修复: 移除 user_id schema 字段,避免 LLM 主动注入。
+                # user_id 由后端从 JWT 的 ContextVar 强制注入。
             },
             "required": ["memory_content"],
         }
 
     async def execute(self, **kwargs) -> str:
         memory_content = kwargs.get("memory_content", "").strip()
-        user_id = kwargs.get("user_id", "guest_user")
-        
+        # P1-修复: user_id 必须从 ContextVar 取当前 JWT 用户的 id,
+        # 不接受 LLM kwargs 注入。否则 LLM 被 prompt injection 诱导
+        # 写入其他用户的偏好。
+        from backend.api.middleware import user_id_ctx
+        ctx_user = user_id_ctx.get()
+        user_id = ctx_user if ctx_user and ctx_user != "-" else (kwargs.get("user_id") or "guest_user")
+
         if not memory_content:
             return "错误: 请提供需要记忆的内容。"
 
@@ -109,20 +111,21 @@ class SearchHistoryTool(BaseTool):
                 "query": {
                     "type": "string",
                     "description": "搜索关键词或问题描述，例如：'竞品分析 财报数据'"
-                },
-                "user_id": {
-                    "type": "string",
-                    "description": "用户 ID",
-                    "default": "guest_user"
                 }
+                # P1-修复: 移除 user_id schema 字段,避免 LLM 主动注入。
+                # user_id 由后端从 JWT 的 ContextVar 强制注入。
             },
             "required": ["query"],
         }
 
     async def execute(self, **kwargs) -> str:
         query = kwargs.get("query", "").strip()
-        user_id = kwargs.get("user_id", "guest_user")
-        
+        # P1-修复: 同 UpdateUserMemoryTool,user_id 必须从 ctx 取,
+        # 防止 LLM 注入跨用户查询历史。
+        from backend.api.middleware import user_id_ctx
+        ctx_user = user_id_ctx.get()
+        user_id = ctx_user if ctx_user and ctx_user != "-" else (kwargs.get("user_id") or "guest_user")
+
         if not query:
             return "错误: 请提供搜索关键词。"
 

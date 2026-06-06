@@ -28,11 +28,15 @@ async def mcp_status():
     """返回当前已连接的 MCP Server 及其工具数量"""
     status = []
     for name, client in mcp_manager.clients.items():
+        # 修复: MCPStdioClient 没有 .command 属性,会抛 AttributeError 500。
+        # 真实启动信息在 client.process.args[0](可执行文件路径)。
+        proc_args = getattr(getattr(client, "process", None), "args", None) or []
+        executable = proc_args[0] if proc_args else None
         status.append({
             "name": name,
             "connected": client.process is not None,
             "tool_count": len(client.tools),
-            "command": client.command
+            "command": executable,
         })
     return status
 

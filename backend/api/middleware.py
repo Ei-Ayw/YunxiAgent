@@ -409,6 +409,8 @@ class CircuitBreakerMiddleware:
                                 (b"content-type", b"text/event-stream"),
                                 (b"cache-control", b"no-cache"),
                                 (b"x-yunxi-stream-status", b"error"),
+                                # P1-修复: 熔断 OPEN 503 补 x-request-id
+                                (b"x-request-id", req_id.encode()),
                             ],
                         }
                     )
@@ -427,6 +429,8 @@ class CircuitBreakerMiddleware:
                             "headers": [
                                 (b"content-type", b"application/json"),
                                 (b"content-length", str(len(body)).encode()),
+                                # P1-修复: 熔断 OPEN 503 补 x-request-id
+                                (b"x-request-id", req_id.encode()),
                             ],
                         }
                     )
@@ -552,6 +556,8 @@ class RateLimitMiddleware:
                             (b"content-type", b"text/event-stream"),
                             (b"cache-control", b"no-cache"),
                             (b"x-yunxi-stream-status", b"error"),
+                            # P1-修复: 限流 fail-closed 503 也补 x-request-id,前端排障用
+                            (b"x-request-id", req_id.encode()),
                         ],
                     }
                 )
@@ -571,6 +577,8 @@ class RateLimitMiddleware:
                     "headers": [
                         (b"content-type", b"application/json"),
                         (b"content-length", str(len(body)).encode()),
+                        # P1-修复: 限流 fail-closed 503 补 x-request-id
+                        (b"x-request-id", req_id.encode()),
                     ],
                 }
             )

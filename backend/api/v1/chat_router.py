@@ -115,61 +115,72 @@ async def chat_stream(
     """
     接收用户 Prompt，自动拼装上下文并返回 SSE 流式响应。
     包含断连检查与 15s 心跳保持连接。
+    P1-修复: 把 JWT user_id 写入 ctx,供 memory_tools.execute 在
+    工具被 LLM 注入调用时强制使用,防止 prompt injection 跨用户访问。
+    注意: ctx 必须在 sse_generator 内部 set,否则路由函数 return 时
+    会被 finally reset 掉。
     """
     async def sse_generator():
-        # 获取原始生成器
-        chat_gen = orchestrator.handle_chat_stream(
-            session_id=payload.session_id,
-            prompt=payload.prompt,
-            model=payload.model,
-            max_tokens=payload.max_tokens,
-            temperature=payload.temperature,
-        )
-
-        pending_next = None
+        # P1-修复: 在 generator 内部 set ctx,这样 ctx 的生命周期
+        # 与 generator 同步,finally 块负责 reset
+        from backend.api.middleware import user_id_ctx
+        ctx_token = user_id_ctx.set(current_user.id)
         try:
-            while True:
-                if pending_next is None:
-                    pending_next = asyncio.create_task(chat_gen.__anext__())
+            chat_gen = orchestrator.handle_chat_stream(
+                session_id=payload.session_id,
+                prompt=payload.prompt,
+                model=payload.model,
+                max_tokens=payload.max_tokens,
+                temperature=payload.temperature,
+            )
 
-                done, _ = await asyncio.wait({pending_next}, timeout=15.0)
-
-                if not done:
-                    if await req.is_disconnected():
-                        logger.info(f"检测到客户端断开连接，停止会话 {payload.session_id[:8]}")
-                        pending_next.cancel()
-                        break
-                    yield ": ping\n\n"
-                    continue
-
-                try:
-                    chunk = pending_next.result()
-                except StopAsyncIteration:
-                    break
-                finally:
-                    pending_next = None
-
-                yield chunk
-        except asyncio.CancelledError:
-            # P0-8: 客户端断开时 SSE generator 被 cancel,显式 catch 一次,
-            # 记录后直接 return,避免再 raise 触发 GlobalExceptionMiddleware
-            # 重复发 500 错误帧。
-            logger.info(f"SSE 客户端取消,结束会话 {payload.session_id[:8]}")
-            return
-        except Exception:
-            # P0-5: 错误原文收敛,只返通用文案,详情 logger.exception
-            logger.exception(f"SSE 流发生异常: session={payload.session_id[:8]}")
+            pending_next = None
             try:
-                tid = get_current_trace_id()
+                while True:
+                    if pending_next is None:
+                        pending_next = asyncio.create_task(chat_gen.__anext__())
+
+                    done, _ = await asyncio.wait({pending_next}, timeout=15.0)
+
+                    if not done:
+                        if await req.is_disconnected():
+                            logger.info(f"检测到客户端断开连接，停止会话 {payload.session_id[:8]}")
+                            pending_next.cancel()
+                            break
+                        yield ": ping\n\n"
+                        continue
+
+                    try:
+                        chunk = pending_next.result()
+                    except StopAsyncIteration:
+                        break
+                    finally:
+                        pending_next = None
+
+                    yield chunk
+            except asyncio.CancelledError:
+                # P0-8: 客户端断开时 SSE generator 被 cancel,显式 catch 一次,
+                # 记录后直接 return,避免再 raise 触发 GlobalExceptionMiddleware
+                # 重复发 500 错误帧。
+                logger.info(f"SSE 客户端取消,结束会话 {payload.session_id[:8]}")
+                return
             except Exception:
-                tid = None
-            if tid:
-                yield f"event: trace\ndata: {json.dumps({'trace_id': tid}, ensure_ascii=False)}\n\n"
-            yield f"data: {json.dumps({'error': '服务暂时不可用'}, ensure_ascii=False)}\n\n"
-            yield "data: [DONE]\n\n"
+                # P0-5: 错误原文收敛,只返通用文案,详情 logger.exception
+                logger.exception(f"SSE 流发生异常: session={payload.session_id[:8]}")
+                try:
+                    tid = get_current_trace_id()
+                except Exception:
+                    tid = None
+                if tid:
+                    yield f"event: trace\ndata: {json.dumps({'trace_id': tid}, ensure_ascii=False)}\n\n"
+                yield f"data: {json.dumps({'error': '服务暂时不可用'}, ensure_ascii=False)}\n\n"
+                yield "data: [DONE]\n\n"
+            finally:
+                if pending_next is not None and not pending_next.done():
+                    pending_next.cancel()
         finally:
-            if pending_next is not None and not pending_next.done():
-                pending_next.cancel()
+            # P1-修复: 与 ctx.set 配对 reset,防止内存泄漏 / 跨请求污染
+            user_id_ctx.reset(ctx_token)
 
     return StreamingResponse(sse_generator(), media_type="text/event-stream")
 
