@@ -107,4 +107,4 @@ backend/
 
 - 单进程 `_active_sessions` 锁,多 pod 需要 Redis 锁(P2 已规划)
 - CircuitBreaker 进程内,多 worker 各自维护(P2 已规划)
-- 鉴权:目前仅 `X-User-Id` header,生产需替换为 JWT
+- 鉴权(P0-2):已切换到 JWT(HS256,依赖注入 `get_current_user`),废弃 `X-User-Id` / `?user_id=` 等任意头/查询注入。Secret 在 `SECRET_KEY`,需在生产环境通过 secret manager 注入
