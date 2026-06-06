@@ -35,7 +35,11 @@ class MemoryManager:
                 with open(json_path, "w", encoding="utf-8") as f:
                     json.dump(messages, f, ensure_ascii=False, indent=2)
             await asyncio.to_thread(save_json)
-        except Exception: pass
+        except Exception as e:
+            # P0-修复: 之前 except: pass 完全静默,data/sessions_json 目录
+            # 权限错 / 磁盘满 / JSON 序列化失败都不会被任何人看到。
+            # 改为 logger.exception,至少留 stacktrace 便于排障。
+            logger.exception(f"JSON 备份失败 [{session_id[:8]}]: {e}")
 
     def trigger_background_tasks(self, session_id: str):
         asyncio.create_task(self._async_sync_to_json(session_id))
