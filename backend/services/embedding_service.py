@@ -87,6 +87,10 @@ class EmbeddingService:
             if gate is None:
                 gate = asyncio.Lock()
                 self._inflight_gate[text_hash] = gate
+        # 持有 gate 的引用,统一在 with 块退出后清理(避免在持有锁期间 pop 掉,
+        # 导致后续协程拿到 None 重建新 Lock 绕过 in-flight 合并)。
+        # 提前释放的版本会让 B 拿到新 gate,与 A 并行,失去合并意义。
+        # 修复: 先把 task 跑完,再 finally 里 pop 出来。
         async with gate:
             # 双重检查:锁内再看一次
             existing = self._inflight.get(text_hash)
@@ -95,15 +99,16 @@ class EmbeddingService:
                 return await existing
             task = asyncio.create_task(self._embed_text_impl(text, text_hash, retries))
             self._inflight[text_hash] = task
-            try:
-                return await task
-            finally:
-                # 任何情况都清理 in-flight(成功/异常/取消)
-                if self._inflight.get(text_hash) is task:
-                    self._inflight.pop(text_hash, None)
-                # 清理 gate(下一个调用会重建,避免内存泄漏)
-                async with self._gate_meta_lock:
-                    self._inflight_gate.pop(text_hash, None)
+        # 退出 gate 块后再 await task,让下一个协程可以立即看到 inflight 完成
+        try:
+            return await task
+        finally:
+            # 任何情况都清理 in-flight(成功/异常/取消)
+            if self._inflight.get(text_hash) is task:
+                self._inflight.pop(text_hash, None)
+            # 清理 gate(下一个调用会重建,避免内存泄漏)
+            async with self._gate_meta_lock:
+                self._inflight_gate.pop(text_hash, None)
 
     async def _embed_text_impl(self, text: str, text_hash: str, retries: int) -> Optional[List[float]]:
         # 2. 查 L2 Redis (透传 hash)

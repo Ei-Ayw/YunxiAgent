@@ -257,8 +257,10 @@ const handleKeyActivate = (e, id) => {
 }
 
 .delete-btn {
-  width: 22px;
-  height: 22px;
+  /* P2-修复: 触控目标 22×22 < WCAG 2.5.5 推荐的 44×44 最小值,
+     触屏点击容易误触会话切换。改为 32×32 兼顾侧栏宽度。 */
+  width: 32px;
+  height: 32px;
   border-radius: var(--radius-xs);
   border: none;
   background: transparent;

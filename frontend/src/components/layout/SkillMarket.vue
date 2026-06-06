@@ -167,7 +167,9 @@ onMounted(loadData)
 
 .skill-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  /* P2-修复: 4K 屏一行挤 6+ 卡片,空隙可读性下降。
+     用 max-width: 1fr 限制每列最小最大 220px,大屏自动换行。 */
+  grid-template-columns: repeat(auto-fill, minmax(180px, 220px));
   gap: 12px;
 }
 
