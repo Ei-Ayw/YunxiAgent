@@ -9,13 +9,20 @@ from typing import Optional, List, Dict, Any
 from datetime import datetime
 from pydantic import BaseModel, Field, ConfigDict
 
+# 2026-06-06 LLM 切换: 默认模型跟 settings.DEFAULT_MODEL 走,避免硬编码 glm-4.7-flash
+# 触发 MiniMax 401 unknown model
+from backend.core.config import settings as _settings  # noqa: E402
+
 
 class ChatPromptRequest(BaseModel):
     """用户对话请求模型"""
 
     session_id: str = Field(..., description="会话唯一标识")
     prompt: str = Field(..., description="用户输入的提示词")
-    model: Optional[str] = Field("glm-4.7-flash", description="大模型选择")
+    model: Optional[str] = Field(
+        default_factory=lambda: _settings.DEFAULT_MODEL,
+        description="大模型选择(默认跟 settings.DEFAULT_MODEL)",
+    )
     temperature: Optional[float] = Field(0.7, description="采样温度")
     max_tokens: Optional[int] = Field(4096, description="单次最大输出长度")
 

@@ -201,7 +201,7 @@ async def initialize_global_dependencies():
     # 2. 实例化最基础的服务（不依赖别人的）
     global_memory = MemoryManager()
     global_zhipu_provider = ZhipuLLMProvider(
-        api_key=settings.ZHIPU_API_KEY,
+        api_key=settings.MiniMax_API_KEY,  # 2026-06-06: chat 改走 MiniMax;embedding 仍用 ZHIPU_API_KEY
         default_model=settings.DEFAULT_MODEL,
     )
     global_embedding_service = EmbeddingService(

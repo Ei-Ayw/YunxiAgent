@@ -88,7 +88,7 @@ class MemoryManager:
                         },
                         {"role": "user", "content": clean[:400]},
                     ],
-                    model="glm-4-flash",
+                    model=settings.DEFAULT_MODEL,  # 2026-06-06: 跟随全局默认(MiniMax-M3)
                     temperature=0.2,
                     max_tokens=32,
                 )

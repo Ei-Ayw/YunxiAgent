@@ -172,7 +172,7 @@ class AgentOrchestrator:
         )
         try:
             user_id = await self.memory.get_session_user_id(session_id)
-            model = kwargs.get("model", "glm-4-flash")
+            model = kwargs.get("model", settings.DEFAULT_MODEL)
             kwargs["model"] = model
             budget = create_budget_for_model(model)
             # 走专用字段 user_id（不是写 metadata),Users 视图才能看到
@@ -298,7 +298,6 @@ class AgentOrchestrator:
                 model_name = kwargs.get("model", settings.DEFAULT_MODEL)
                 # 传完整 messages 列表,Langfuse UI 才能看到 prompt 内容
                 llm_gen = langfuse_generation(
-                    lf_trace,
                     "agent.llm.call",
                     model=model_name,
                     input=messages,  # 完整 messages,不再是 {prompt_chars, messages_count}

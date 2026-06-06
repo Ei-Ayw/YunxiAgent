@@ -15,10 +15,15 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 class Settings(BaseSettings):
     """应用全局配置，字段值优先从 .env 文件读取，其次取默认值"""
 
-    # 智谱大模型 API 密钥
+    # 智谱大模型 API 密钥 (保留: embedding 仍走智谱)
     ZHIPU_API_KEY: str = ""
+    # MiniMax 大模型 API 密钥 (2026-06-06 LLM 切换: chat 改走 MiniMax-M3)
+    MiniMax_API_KEY: str = ""
     # LLM 默认模型标识
-    DEFAULT_MODEL: str = "glm-4-flash"
+    DEFAULT_MODEL: str = "MiniMax-M3"
+    # MiniMax API 端点(走 OpenAI Responses 协议,非 Anthropic 协议)
+    MiniMax_BASE_URL: str = "https://api.minimaxi.com"
+    MiniMax_RESPONSES_PATH: str = "/v1/responses"
     # 持久化存储目录（使用绝对路径，避免受启动目录影响）
     DATA_DIR: str = str(BASE_DIR / "data")
     # 语义化技能目录 (基于 SKILL.md 的文件夹)
@@ -80,7 +85,8 @@ class Settings(BaseSettings):
     ZHIPU_LLM_TIMEOUT_SEC: int = 60
     # ========== P0-3 新增：LLM 分阶段超时 + 重试退避 ==========
     ZHIPU_CONNECT_TIMEOUT_SEC: int = 5   # TCP connect 超时
-    ZHIPU_READ_TIMEOUT_SEC: int = 30     # 单次响应读超时
+    # 2026-06-06: MiniMax 推理慢,read 30s 太短易超时;默认 120s 容纳流式 + 长推理
+    ZHIPU_READ_TIMEOUT_SEC: int = 120
     ZHIPU_LLM_MAX_RETRIES: int = 2      # LLM 重试次数(从 3 降为 2,避免 189s 等待)
     ZHIPU_LLM_RETRY_BACKOFF: float = 1.5  # 指数退避基数(秒)
 
