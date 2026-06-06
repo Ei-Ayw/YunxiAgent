@@ -74,7 +74,7 @@ const handleRate = (rating) => {
       <div v-if="!isTrace && !isTraceRound" class="bubble" :class="isUser ? 'bubble-user' : 'bubble-bot'">
         <!-- Status only (no content yet) -->
         <div v-if="status && !message.content" class="status-row">
-          <svg class="spin-icon" width="14" height="14" viewBox="0 0 14 14">
+          <svg class="spin-icon" width="var(--icon-sm)" height="var(--icon-sm)" viewBox="0 0 14 14">
             <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.8"
               stroke-dasharray="22" stroke-dashoffset="8" stroke-linecap="round" fill="none"/>
           </svg>
@@ -86,7 +86,7 @@ const handleRate = (rating) => {
 
         <!-- Status footer after content -->
         <div v-if="status && message.content" class="status-footer">
-          <svg class="spin-icon" width="12" height="12" viewBox="0 0 12 12">
+          <svg class="spin-icon" width="var(--icon-xs)" height="var(--icon-xs)" viewBox="0 0 12 12">
             <circle cx="6" cy="6" r="4" stroke="currentColor" stroke-width="1.6"
               stroke-dasharray="18" stroke-dashoffset="6" stroke-linecap="round" fill="none"/>
           </svg>
@@ -135,7 +135,7 @@ const handleRate = (rating) => {
           rel="noopener noreferrer"
           title="在 Langfuse 中查看本轮 trace"
         >
-          <svg width="11" height="11" viewBox="0 0 12 12" fill="none">
+          <svg width="var(--icon-xs)" height="var(--icon-xs)" viewBox="0 0 12 12" fill="none">
             <path d="M5 1H1v10h10V7M7 1h4v4M7 5l4-4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
           Langfuse

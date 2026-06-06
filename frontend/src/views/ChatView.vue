@@ -99,6 +99,17 @@ onMounted(async () => {
     <!-- 对话主区 -->
     <main class="main">
       <div ref="messagesContainer" class="messages">
+        <!-- P1-修复: 空状态占位,首次进入 / 切换新会话时给用户引导 -->
+        <div v-if="currentMessages.length === 0 && !isLoading" class="empty-state">
+          <div class="empty-icon" aria-hidden="true">💬</div>
+          <h2 class="empty-title">开始一段新对话</h2>
+          <p class="empty-hint">在下方输入消息,Enter 发送 / Shift+Enter 换行</p>
+          <ul class="empty-tips">
+            <li>试试问技术问题、写代码、查资料</li>
+            <li>AI 会主动调用工具帮你搜索 / 检索历史</li>
+            <li>左侧可随时切换历史会话</li>
+          </ul>
+        </div>
         <MessageBubble
           v-for="m in currentMessages"
           :key="m._uiKey"
@@ -190,6 +201,47 @@ onMounted(async () => {
   flex: 1;
   overflow-y: auto;
   padding: 20px 32px;
+}
+/* P1-修复: 空状态占位 */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  text-align: center;
+  color: var(--text-secondary);
+  padding: 32px 16px;
+}
+.empty-icon {
+  font-size: 56px;
+  margin-bottom: 16px;
+  opacity: 0.6;
+}
+.empty-title {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0 0 8px 0;
+}
+.empty-hint {
+  font-size: 14px;
+  color: var(--text-secondary);
+  margin: 0 0 24px 0;
+}
+.empty-tips {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.8;
+  color: var(--text-tertiary);
+}
+.empty-tips li::before {
+  content: '·';
+  margin-right: 8px;
+  color: var(--primary-color);
+  font-weight: bold;
 }
 .status-line {
   display: flex;

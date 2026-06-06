@@ -22,6 +22,13 @@
   --brand-warning: #ff9f0a;
   --brand-danger: #ff3b30;
 
+  /* P2-修复: 图标尺寸统一规范,统一调用方在 .vue 中引用。 */
+  --icon-xs: 12px;     /* 内联 / 注释旁 */
+  --icon-sm: 14px;     /* 状态徽章 / 列表项 */
+  --icon-md: 16px;     /* 工具栏 / 导航 */
+  --icon-lg: 20px;     /* 主操作按钮 */
+  --icon-xl: 32px;     /* 头像 / 启动画面 */
+
   /* 语义化状态前景/背景色 */
   --status-success-fg: #1a7f3c;   /* 在线状态文字 */
   --status-error-fg: #d92d20;     /* 错误文字 */

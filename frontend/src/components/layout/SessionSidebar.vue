@@ -76,7 +76,7 @@ const handleKeyActivate = (e, id) => {
     <!-- New chat -->
     <div class="sidebar-action">
       <button class="new-chat-btn" @click="chatStore.newSession">
-        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+        <svg width="var(--icon-sm)" height="var(--icon-sm)" viewBox="0 0 14 14" fill="none" aria-hidden="true">
           <path d="M7 1V13M1 7H13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
         </svg>
         新对话
@@ -104,7 +104,7 @@ const handleKeyActivate = (e, id) => {
           <span class="session-time">{{ formatRelativeTime(item.updated_at) }}</span>
         </div>
         <button class="delete-btn" aria-label="删除会话" @click.stop="handleDelete(item.id)">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <svg width="var(--icon-xs)" height="var(--icon-xs)" viewBox="0 0 12 12" fill="none" aria-hidden="true">
             <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
           </svg>
         </button>
@@ -115,7 +115,7 @@ const handleKeyActivate = (e, id) => {
     <div class="sidebar-footer">
       <UserSwitcher />
       <button class="settings-btn" aria-label="打开设置" @click="userStore.toggleSettings">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <svg width="var(--icon-md)" height="var(--icon-md)" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <circle cx="8" cy="8" r="2.5" stroke="currentColor" stroke-width="1.5"/>
           <path d="M8 1.5V3M8 13V14.5M1.5 8H3M13 8H14.5M3.4 3.4L4.4 4.4M11.6 11.6L12.6 12.6M3.4 12.6L4.4 11.6M11.6 4.4L12.6 3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
         </svg>

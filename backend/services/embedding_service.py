@@ -50,7 +50,10 @@ class EmbeddingService:
         logger.info(f"向量化服务已启用 L1+L2 混合缓存 (L1 LRU maxsize={self.L1_CACHE_MAXSIZE}) + In-flight 请求合并")
 
     def _text_hash(self, text: str) -> str:
-        return hashlib.md5(text.encode("utf-8")).hexdigest()
+        # P1-修复: 缓存 key 拼接 model,避免 embedding-2 ↔ embedding-3 切换时
+        # 旧维度向量被误命中(embedding-2=1024 维,embedding-3=2048 维)。
+        # 格式: f"{model}\x00{text_md5}",NUL 分隔符保证不会跟 text 内容冲突。
+        return f"{self.model}\x00{hashlib.md5(text.encode('utf-8')).hexdigest()}"
 
     # ------- L1 LRU 辅助方法 -------
     def _l1_get(self, key: str) -> Optional[List[float]]:

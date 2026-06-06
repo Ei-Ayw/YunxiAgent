@@ -689,6 +689,15 @@ class IdempotencyMiddleware:
             await self.app(scope, receive, send)
             return
 
+        # P1-修复: SSE 流式响应不走幂等逻辑。
+        # 原因: SSE 响应体是动态分块的,即使第一次跑完,body_chunks
+        # 也只在 finally 才聚合,30s 内的同 key 重放只能拿到 409(锁占用),
+        # 拿不到任何已生成的内容。完全失效但仍占锁。
+        is_sse = _is_sse_request(scope)
+        if is_sse:
+            await self.app(scope, receive, send)
+            return
+
         # 构建唯一的缓存 Key
         # P0-6: 不再读取 X-User-Id 头;改为从 Authorization: Bearer 解析 jwt.sub
         identity = ""

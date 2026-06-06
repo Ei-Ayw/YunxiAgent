@@ -13,9 +13,14 @@ import { ElMessage } from 'element-plus'
 const skills = ref([])
 const mcpServers = ref([])
 const loading = ref(false)
+// P1-修复: 区分 error / empty,后端 503 时不再显示"请放入 SKILL.md"误导用户
+const loadError = ref(false)
+const errorMessage = ref('')
 
 const loadData = async () => {
   loading.value = true
+  loadError.value = false
+  errorMessage.value = ''
   try {
     const [skillList, mcpList] = await Promise.all([
       fetchSkillList(),
@@ -26,6 +31,8 @@ const loadData = async () => {
     // 旧版直接把对象赋给数组导致 el-table 渲染空
     mcpServers.value = Array.isArray(mcpList) ? mcpList : (mcpList?.servers || [])
   } catch (err) {
+    loadError.value = true
+    errorMessage.value = err?.message || '加载技能数据失败'
     ElMessage.error('加载技能数据失败')
   } finally {
     loading.value = false
@@ -79,8 +86,11 @@ onMounted(loadData)
             <code>id: {{ skill.id }}</code>
           </div>
         </el-card>
-        <div v-if="skills.length === 0" class="empty-tip">
-          请将带有 SKILL.md 的技能文件夹放入 data/skills 
+        <div v-if="loadError" class="empty-tip error-tip">
+          ⚠️ 加载失败:{{ errorMessage }}。后端服务可能未启动或接口异常。
+        </div>
+        <div v-else-if="skills.length === 0" class="empty-tip">
+          请将带有 SKILL.md 的技能文件夹放入 data/skills
         </div>
       </div>
     </section>

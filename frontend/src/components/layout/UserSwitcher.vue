@@ -157,6 +157,6 @@ const handleSwitch = (user) => {
 
 .check-icon {
   margin-left: auto;
-  font-size: 14px;
+  font-size: var(--icon-sm);
 }
 </style>
