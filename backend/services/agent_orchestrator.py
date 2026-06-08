@@ -30,6 +30,7 @@ from backend.core.langfuse import (
     update_current_trace,
     get_current_trace_id,
     record_llm_call,
+    flush_langfuse,
 )
 from backend.core.logger import logger
 from backend.core.token_budget import TokenBudget, create_budget_for_model
@@ -143,6 +144,14 @@ class AgentOrchestrator:
                     yield f"data: {json.dumps({'langfuse': {'trace_id': tid}}, ensure_ascii=False)}\n\n"
                 async for chunk in self._do_handle_chat_stream(session_id, prompt, lf_trace=trace, **kwargs):
                     yield chunk
+                # P0-LF: 在 with 块退出前主动 flush,把 trace 同步推上云端。
+                # 否则 SDK 默认 batch flush 可能 5-15s 才推一次,前端收到 [DONE]
+                # 立刻点 Langfuse 链接会 404 (trace not found) — 用户报告的"无效链接"。
+                # asyncio.to_thread 避免阻塞 event loop (flush 是 sync,走后台线程池)
+                try:
+                    await asyncio.to_thread(flush_langfuse)
+                except Exception as _flush_err:
+                    logger.debug(f"SSE 结束前 flush Langfuse 失败(已吞): {_flush_err}")
         finally:
             # P0-2: 释放 Redis 锁 (Lua 脚本保证只删自己的)
             try:
