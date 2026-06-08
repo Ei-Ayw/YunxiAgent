@@ -15,7 +15,8 @@ const chatStore = useChatStore()
 
 onMounted(async () => {
   // 核心初始化:从 localStorage 恢复会话(若有 token)。
-  // 不再自动注册 — 未登录的用户会被路由守卫挡到 /login。
+  // 注: main.js 里 app.use(router) 之前已经 await userStore.init() 过一次,
+  // 这里再次 init 是 idempotent 兜底 — 防止以后有人把 main.js 里的 init 挪走。
   await userStore.init()
 })
 

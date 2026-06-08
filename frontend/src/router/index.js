@@ -6,8 +6,11 @@
  *   - 全部路由使用 () => import(...) 动态 import,实现懒加载
  *   - 加 catch-all 404 路由
  *   - 加 beforeEach 守卫:未登录跳 /login
+ * P0-修复: 不再动态 import userStore。main.js 在 app.use(router) 之前已经
+ *          await userStore.init() 完了,store 处于 ready 状态,守卫能直接拿到 currentUser。
  */
 import { createRouter, createWebHistory } from 'vue-router'
+import { useUserStore } from '../stores/userStore.js'
 
 const routes = [
   {
@@ -35,21 +38,16 @@ const router = createRouter({
 })
 
 // 路由守卫:未登录跳 /login (Vue Router 4 推荐 return 而非 next())
-router.beforeEach(async (to) => {
+// 关键: main.js 已经 await userStore.init() 完毕,这里 useUserStore() 拿到的是
+// 真正已恢复的 currentUser,不会再有时序坑。
+router.beforeEach((to) => {
   const requiresAuth = to.matched.some((r) => r.meta?.requiresAuth)
   if (!requiresAuth) return true
-  // 动态 import userStore,避免循环依赖
-  try {
-    const { useUserStore } = await import('../stores/userStore.js')
-    const u = useUserStore()
-    if (!u.currentUser) {
-      return { path: '/login', query: { redirect: to.fullPath } }
-    }
-    return true
-  } catch (_) {
-    // userStore import 失败时,放行由 App.vue 的 init 处理
-    return true
+  const u = useUserStore()
+  if (!u.currentUser) {
+    return { path: '/login', query: { redirect: to.fullPath } }
   }
+  return true
 })
 
 export default router

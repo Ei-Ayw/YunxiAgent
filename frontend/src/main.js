@@ -46,6 +46,7 @@ import 'element-plus/theme-chalk/base.css'
 import './assets/styles/global.css'
 
 const app = createApp(App)
+const pinia = createPinia()
 
 // P0-修复: 全局 errorHandler 兜底,防止子组件 throw 时 <router-view> 白屏。
 // 报错时弹出 ElMessage.toast 而非无声崩溃。
@@ -70,7 +71,16 @@ window.addEventListener('unhandledrejection', (event) => {
   }
 })
 
-app.use(createPinia())
+// 关键: 先装 Pinia,再装 router(否则 router 守卫里 useStore 拿不到)
+app.use(pinia)
+
+// P0-修复: 路由守卫跑之前,先 restoreSession(localStorage → currentUser)。
+// 否则守卫的"未登录"判定会早于 init,导致未登录用户也能进 ChatView。
+// 这里同步阻塞到 store 初始化完成,再走 router 安装。
+import { useUserStore } from './stores/userStore.js'
+const userStore = useUserStore()
+await userStore.init()
+
 app.use(router)
 
 // P0-5: 按需注册组件
