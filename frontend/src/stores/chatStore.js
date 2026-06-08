@@ -307,7 +307,9 @@ export const useChatStore = defineStore('chat', {
         }
       } catch (error) {
         this.setError('加载会话列表失败')
+        return false
       }
+      return true
     },
 
     /**
@@ -369,9 +371,11 @@ export const useChatStore = defineStore('chat', {
     async initSession() {
       if (this.isInitialized) return
       const uStore = useUserStore()
-      await this.loadSessionList(uStore.currentUser?.id)
-      // 如果没有任何会话，则新建一个
-      if (this.sessionList.length === 0) {
+      const ok = await this.loadSessionList(uStore.currentUser?.id)
+      // P0-修复: 即便 list 失败也要尝试 newSession,保证 currentSessionId 不为 null。
+      // 旧逻辑 sessionList.length === 0 才新建 — 401 时仍是 [] 但不新建,导致
+      // sendMessage 拿不到 currentSessionId 或 sessions[id] 是 undefined。
+      if (!ok || this.sessionList.length === 0) {
         await this.newSession()
       }
       this.isInitialized = true
@@ -381,6 +385,13 @@ export const useChatStore = defineStore('chat', {
       if (!this.currentSessionId) await this.initSession()
       const sessionId = this.currentSessionId
       const uStore = useUserStore()
+
+      // P0-修复: 兜底防御 sessions[sessionId] 为 undefined。
+      // 上游 newSession 已经 fallback,但极端 race 下 (例如用户立刻连点)
+      // 仍可能出现。空数组 push 是 no-op,不影响后续。
+      if (!this.sessions[sessionId]) {
+        this.sessions[sessionId] = []
+      }
 
       // P0-F5: AbortController 必须在任何 state mutation 之前创建,
       // 否则快速双击 send 会导致第一则消息的 stream 还没装上 controller 就被 abort。
@@ -545,7 +556,13 @@ export const useChatStore = defineStore('chat', {
         this.sessions[sessionId] = []
         await this.loadSessionList(uStore.currentUser?.id)
       } catch (error) {
-        this.setError('创建新会话失败')
+        // P0-修复: 后端失败(401 / 离线)时也保证 currentSessionId 不为 null。
+        // 用客户端 UUID 作为离线会话占位,后续流式消息能正常 push,UI 不会崩。
+        // 真实场景里后端恢复后用户刷新一次即可对齐。
+        const fallbackId = `offline-${generateClientId()}`
+        this.currentSessionId = fallbackId
+        this.sessions[fallbackId] = []
+        this.setError('创建新会话失败,已使用离线占位会话')
       }
     },
 
