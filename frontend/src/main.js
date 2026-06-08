@@ -83,6 +83,25 @@ await userStore.init()
 
 app.use(router)
 
+// P0-拦截: 任何 API 401 → 自动清 localStorage + 跳 /login。
+// agent.js 里的 checkStatus 派发 'yunxi:auth-401' 事件,这里响应。
+window.addEventListener('yunxi:auth-401', async () => {
+  try {
+    if (userStore.currentUser) {
+      // 静默登出(避免弹窗),然后跳 /login
+      await userStore.logout({ silent: true })
+    }
+  } catch (_) { /* ignore */ }
+  // 强制跳登录页(无论当前在哪)
+  try {
+    const { useRouter } = await import('vue-router')
+    const router = useRouter()
+    if (router.currentRoute.value.path !== '/login') {
+      router.replace('/login')
+    }
+  } catch (_) { /* router 不可用时忽略 */ }
+})
+
 // P0-5: 按需注册组件
 app.use(ElConfigProvider)
 app.use(ElButton)

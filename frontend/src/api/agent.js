@@ -60,8 +60,22 @@ const authHeaders = (extra = {}) => {
 
 /**
  * 统一 fetch 状态守卫:非 2xx 抛出友好错误,带状态码与 statusText。
+ * P0-拦截: 401 → 自动清 token + 跳 /login,避免 ChatView 反复 401 噪音。
  */
 const checkStatus = (response) => {
+  if (response.status === 401) {
+    // 401 意味 token 无效/缺失。同步清 localStorage 残留,跳 /login。
+    // 用 dispatchEvent 让 main.js / router 都能听到,避免循环 import。
+    try {
+      clearAuthToken()
+      localStorage.removeItem('yunxi.userId')
+      // 通知 App 层:401 触发了,需要重新路由
+      window.dispatchEvent(new CustomEvent('yunxi:auth-401', {
+        detail: { url: response.url, status: 401 }
+      }))
+    } catch (_) { /* SSR / 非浏览器环境忽略 */ }
+    throw new Error('未登录或登录已过期,请重新登录')
+  }
   if (!response.ok) {
     throw new Error(`请求失败: ${response.status} ${response.statusText || ''}`.trim())
   }
