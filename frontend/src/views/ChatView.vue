@@ -1,21 +1,24 @@
+<!--
+  视图: ChatView.vue
+
+  功能描述: 主对话页。SessionSidebar(用户/会话/设置/Skill)+ 对话主区。
+  P0-4 修复: 发送中显示"停止"按钮(点击触发 chatStore.stop())。
+  P0-8 修复: 监听 currentUser 切换,旧用户中断 SSE + 清空消息。
+  v2 重构: 把 inline 简化版侧栏换成 SessionSidebar 组件,
+            一次性激活 5 个 layout 组件 + 我刚改的 UserSwitcher 登出。
+-->
 <script setup>
-/**
- * 视图: ChatView.vue
- *
- * 功能描述: 主对话页,包含会话侧栏、消息列表、输入区。
- * P0-4 修复: 发送中显示"停止"按钮(点击触发 chatStore.stop())。
- * P0-8 修复: 监听 currentUser 切换,旧用户中断 SSE + 清空消息。
- */
 import { ref, watch, nextTick, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useUserStore } from '../stores/userStore'
 import { useChatStore } from '../stores/chatStore'
 import MessageBubble from '../components/chat/MessageBubble.vue'
+import SessionSidebar from '../components/layout/SessionSidebar.vue'
 
 const userStore = useUserStore()
 const chatStore = useChatStore()
 const { currentUser } = storeToRefs(userStore)
-const { currentMessages, isLoading, currentSessionId, sessionList } = storeToRefs(chatStore)
+const { currentMessages, isLoading } = storeToRefs(chatStore)
 
 const inputText = ref('')
 const messagesContainer = ref(null)
@@ -29,9 +32,7 @@ const onSend = async () => {
   scrollToBottom()
 }
 
-const onStop = () => {
-  chatStore.stop()
-}
+const onStop = () => chatStore.stop()
 
 const scrollToBottom = () => {
   if (messagesContainer.value) {
@@ -44,13 +45,11 @@ watch(() => currentUser.value, async (newUser, oldUser) => {
   if (oldUser && newUser?.id !== oldUser.id) {
     chatStore.stop()
     chatStore.clearMessages()
-    // 重新加载新用户的会话列表
     await chatStore.refreshSessionList(newUser?.id)
   }
 })
 
 // P2-FFF4: 去掉 deep:true,改监听 length 即可。
-// 旧实现 deep:true 在长消息 + 流式时,每个 token 都触发 deep walk,长对话会卡顿。
 watch(
   () => chatStore.currentMessages.length,
   () => { nextTick(scrollToBottom) }
@@ -72,36 +71,27 @@ onMounted(async () => {
 
 <template>
   <div class="chat-view">
-    <!-- 会话侧栏 -->
-    <aside class="sidebar">
-      <div class="sidebar-header">
-        <span>会话列表</span>
-        <el-button size="small" type="primary" @click="chatStore.newSession()">+ 新建</el-button>
-      </div>
-      <ul class="session-list">
-        <li
-          v-for="s in sessionList"
-          :key="s.id"
-          :class="{ active: s.id === currentSessionId }"
-          @click="chatStore.switchSession(s.id)"
-        >
-          <span class="title">{{ s.title || '新会话' }}</span>
-          <el-button
-            size="small"
-            type="danger"
-            text
-            @click.stop="chatStore.removeSession(s.id)"
-          >删</el-button>
-        </li>
-      </ul>
-    </aside>
+    <!-- 会话侧栏(组件化版,5 个 layout 子组件都活起来) -->
+    <SessionSidebar />
 
     <!-- 对话主区 -->
     <main class="main">
       <div ref="messagesContainer" class="messages">
         <!-- P1-修复: 空状态占位,首次进入 / 切换新会话时给用户引导 -->
         <div v-if="currentMessages.length === 0 && !isLoading" class="empty-state">
-          <div class="empty-icon" aria-hidden="true">💬</div>
+          <div class="empty-mark" aria-hidden="true">
+            <svg width="56" height="56" viewBox="0 0 56 56" fill="none">
+              <circle cx="28" cy="28" r="24" fill="url(#emptyGrad)" opacity="0.18"/>
+              <path d="M18 26C18 21.58 21.58 18 26 18H32C36.42 18 40 21.58 40 26V30C40 34.42 36.42 38 32 38H26L20 42V38C18.9 38 18 37.1 18 36V26Z"
+                fill="url(#emptyGrad)"/>
+              <defs>
+                <linearGradient id="emptyGrad" x1="18" y1="18" x2="40" y2="42" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#0071e3"/>
+                  <stop offset="1" stop-color="#5e5ce6"/>
+                </linearGradient>
+              </defs>
+            </svg>
+          </div>
           <h2 class="empty-title">开始一段新对话</h2>
           <p class="empty-hint">在下方输入消息,Enter 发送 / Shift+Enter 换行</p>
           <ul class="empty-tips">
@@ -122,27 +112,29 @@ onMounted(async () => {
       </div>
 
       <!-- 输入区 + 发送/停止按钮 -->
-      <div class="input-area">
-        <el-input
+      <div class="input-area glass-surface">
+        <textarea
           v-model="inputText"
-          type="textarea"
-          :rows="3"
-          :input-style="{ autocomplete: 'off', spellcheck: 'false' }"
-          placeholder="请输入消息,Enter 发送 / Shift+Enter 换行"
+          class="chat-textarea"
+          placeholder="问点什么吧… (Enter 发送,Shift+Enter 换行)"
+          rows="3"
+          spellcheck="false"
           @keydown.enter.exact.prevent="onSend"
         />
         <div class="actions">
-          <el-button
+          <button
             v-if="isLoading"
-            type="warning"
+            class="action-btn action-stop"
+            type="button"
             @click="onStop"
-          >停止</el-button>
-          <el-button
+          >停止</button>
+          <button
             v-else
-            type="primary"
+            class="action-btn action-send"
+            type="button"
             :disabled="!inputText.trim()"
             @click="onSend"
-          >发送</el-button>
+          >发送</button>
         </div>
       </div>
     </main>
@@ -153,56 +145,28 @@ onMounted(async () => {
 .chat-view {
   display: flex;
   height: 100vh;
-  background: var(--bg-secondary);
+  background: var(--bg-primary);
+  overflow: hidden;
 }
-.sidebar {
-  width: 260px;
-  background: #fff;
-  border-right: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-}
-.sidebar-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
-  font-weight: 600;
-}
-.session-list {
-  list-style: none;
-  margin: 0;
-  padding: 8px 0;
-  overflow-y: auto;
-  flex: 1;
-}
-.session-list li {
-  padding: 8px 16px;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.session-list li:hover {
-  background: var(--bg-hover, #f5f5f5);
-}
-.session-list li.active {
-  background: rgba(0, 113, 227, 0.08);
-  color: var(--accent);
-}
+
 .main {
   flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
+  background: var(--bg-primary);
 }
+
 .messages {
   flex: 1;
   overflow-y: auto;
-  padding: 20px 32px;
+  padding: 24px 0 16px;
+  max-width: 880px;
+  width: 100%;
+  margin: 0 auto;
 }
-/* P1-修复: 空状态占位 */
+
+/* 空状态 — Apple 风格渐变图标 */
 .empty-state {
   display: flex;
   flex-direction: column;
@@ -213,36 +177,47 @@ onMounted(async () => {
   color: var(--text-secondary);
   padding: 32px 16px;
 }
-.empty-icon {
-  font-size: 56px;
-  margin-bottom: 16px;
-  opacity: 0.6;
+
+.empty-mark {
+  margin-bottom: 18px;
+  filter: drop-shadow(0 4px 12px rgba(0, 113, 227, 0.18));
 }
+
 .empty-title {
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 600;
   color: var(--text-primary);
-  margin: 0 0 8px 0;
+  margin: 0 0 8px;
+  letter-spacing: -0.02em;
 }
+
 .empty-hint {
   font-size: 14px;
   color: var(--text-secondary);
-  margin: 0 0 24px 0;
+  margin: 0 0 28px;
+  letter-spacing: -0.01em;
 }
+
 .empty-tips {
   list-style: none;
-  padding: 0;
+  padding: 14px 20px;
   margin: 0;
   font-size: 13px;
-  line-height: 1.8;
+  line-height: 2;
   color: var(--text-tertiary);
+  background: rgba(255, 255, 255, 0.65);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  letter-spacing: -0.01em;
 }
+
 .empty-tips li::before {
   content: '·';
   margin-right: 8px;
-  color: var(--primary-color);
+  color: var(--accent);
   font-weight: bold;
 }
+
 .status-line {
   display: flex;
   align-items: center;
@@ -251,6 +226,7 @@ onMounted(async () => {
   font-size: 13px;
   padding: 8px 0;
 }
+
 .status-line .dot {
   width: 8px;
   height: 8px;
@@ -258,20 +234,106 @@ onMounted(async () => {
   background: var(--accent);
   animation: pulse 1.2s ease-in-out infinite;
 }
+
 @keyframes pulse {
   0%, 100% { opacity: 0.4; }
   50% { opacity: 1; }
 }
+
+/* 输入区 — Apple 风格毛玻璃 + 圆角 */
 .input-area {
   border-top: 1px solid var(--border);
-  background: #fff;
-  padding: 12px 20px;
+  padding: 14px 24px 18px;
   display: flex;
   align-items: flex-end;
   gap: 12px;
+  max-width: 880px;
+  width: 100%;
+  margin: 0 auto;
 }
-.input-area .actions {
+
+.chat-textarea {
+  flex: 1;
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  padding: 12px 14px;
+  font-family: inherit;
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.85);
+  resize: none;
+  outline: none;
+  transition: all 0.18s ease;
+  letter-spacing: -0.01em;
+  max-height: 180px;
+  min-height: 48px;
+}
+
+.chat-textarea:hover {
+  border-color: rgba(0, 0, 0, 0.18);
+}
+
+.chat-textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px rgba(0, 113, 227, 0.14);
+  background: #fff;
+}
+
+.chat-textarea::placeholder {
+  color: var(--text-tertiary);
+}
+
+.actions {
   display: flex;
   gap: 8px;
+  flex-shrink: 0;
+}
+
+.action-btn {
+  appearance: none;
+  border: none;
+  border-radius: 12px;
+  padding: 0 22px;
+  height: 44px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.action-send {
+  background: linear-gradient(135deg, #0071e3 0%, #005bb5 100%);
+  color: #fff;
+  box-shadow: 0 4px 14px rgba(0, 113, 227, 0.32);
+}
+
+.action-send:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 20px rgba(0, 113, 227, 0.4);
+}
+
+.action-send:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.action-send:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.action-stop {
+  background: var(--bg-secondary);
+  color: var(--brand-danger);
+  border: 1px solid var(--border-strong);
+}
+
+.action-stop:hover {
+  background: var(--danger-bg);
+  border-color: var(--brand-danger);
 }
 </style>

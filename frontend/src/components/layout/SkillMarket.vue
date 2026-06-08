@@ -16,6 +16,7 @@ const loading = ref(false)
 // P1-修复: 区分 error / empty,后端 503 时不再显示"请放入 SKILL.md"误导用户
 const loadError = ref(false)
 const errorMessage = ref('')
+const mcpEmptyText = ref('暂无 MCP 服务器')
 
 const loadData = async () => {
   loading.value = true
@@ -56,7 +57,7 @@ onMounted(loadData)
 </script>
 
 <template>
-  <div class="skill-market" v-loading="loading">
+  <div class="skill-market" :class="{ 'is-loading': loading }">
     <div class="market-header">
       <div class="title-row">
         <h3>技能仓库</h3>
@@ -98,13 +99,14 @@ onMounted(loadData)
     <!-- MCP 状态 -->
     <section class="skill-section">
       <h4 class="section-label"><el-icon><Connection /></el-icon> MCP 基础设施</h4>
-      <el-table :data="mcpServers" style="width: 100%" border size="small">
+      <el-table :data="mcpServers" style="width: 100%" border size="small" :empty-text="mcpEmptyText">
         <el-table-column prop="name" label="服务器名称" width="120" />
         <el-table-column label="状态" width="100">
-          <template #default="scope">
-            <el-tag :type="scope.row.connected ? 'success' : 'danger'" size="small">
-              {{ scope.row.connected ? '已连接' : '异常' }}
+          <template v-slot="slotProps">
+            <el-tag v-if="slotProps && slotProps.row" :type="slotProps.row.connected ? 'success' : 'danger'" size="small">
+              {{ slotProps.row.connected ? '已连接' : '异常' }}
             </el-tag>
+            <span v-else>—</span>
           </template>
         </el-table-column>
         <el-table-column prop="tool_count" label="映射工具数" width="100" />
@@ -227,7 +229,18 @@ onMounted(loadData)
   border: 1px dashed var(--border-color);
   border-radius: 8px;
   color: var(--text-tertiary);
-  font-size: 0.85rem;
+}
+
+.error-tip {
+  color: var(--brand-danger) !important;
+  border-color: rgba(255, 59, 48, 0.3) !important;
+  background: var(--danger-bg) !important;
+}
+
+.skill-market.is-loading {
+  opacity: 0.6;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
 }
 
 .footer-note {

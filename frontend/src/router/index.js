@@ -34,22 +34,22 @@ const router = createRouter({
   routes,
 })
 
-// 路由守卫:未登录跳 /login
-router.beforeEach((to, from, next) => {
-  // 简易判定:首次访问时 userStore.currentUser 尚未初始化
-  // 依赖调用方在 App.vue 中先 await userStore.init()
+// 路由守卫:未登录跳 /login (Vue Router 4 推荐 return 而非 next())
+router.beforeEach(async (to) => {
   const requiresAuth = to.matched.some((r) => r.meta?.requiresAuth)
-  if (!requiresAuth) {
-    return next()
-  }
+  if (!requiresAuth) return true
   // 动态 import userStore,避免循环依赖
-  import('../stores/userStore.js').then(({ useUserStore }) => {
+  try {
+    const { useUserStore } = await import('../stores/userStore.js')
     const u = useUserStore()
     if (!u.currentUser) {
-      return next({ path: '/login', query: { redirect: to.fullPath } })
+      return { path: '/login', query: { redirect: to.fullPath } }
     }
-    return next()
-  }).catch(() => next())
+    return true
+  } catch (_) {
+    // userStore import 失败时,放行由 App.vue 的 init 处理
+    return true
+  }
 })
 
 export default router

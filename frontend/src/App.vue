@@ -14,7 +14,8 @@ const userStore = useUserStore()
 const chatStore = useChatStore()
 
 onMounted(async () => {
-  // 核心初始化：加载用户列表与当前选中的 User
+  // 核心初始化:从 localStorage 恢复会话(若有 token)。
+  // 不再自动注册 — 未登录的用户会被路由守卫挡到 /login。
   await userStore.init()
 })
 

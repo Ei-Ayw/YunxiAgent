@@ -2,7 +2,13 @@
  * 模块: agent.js
  *
  * 功能描述: 前端与后端 Agent 服务的通信封装。
- * 已增加用户管理、头像上传及【核心技能/MCP】支持。
+ * 已增加用户管理、头像上传、auth 自动注入、Stream/SSE 重试。
+ *
+ * 鉴权约定:
+ * - /auth/register 与 /auth/login 是公开端点,无需 token
+ * - 其余 /api/v1/* 都需要 Authorization: Bearer <JWT>
+ * - token 存 localStorage STORAGE_KEYS.accessToken
+ * - 启动时 userStore.ensureAuth() 会保证 token 存在 (调 /auth/register 自动注册)
  */
 
 const API_BASE_URL = 'http://localhost:8000/api/v1'
@@ -13,6 +19,43 @@ const LANGFUSE_PUBLIC_HOST = import.meta.env.VITE_LANGFUSE_HOST || 'https://jp.c
 export const buildLangfuseTraceUrl = (traceId) => {
   if (!traceId) return ''
   return `${LANGFUSE_PUBLIC_HOST}/trace/${traceId}`
+}
+
+// localStorage 键名集中管理(供其他模块 import 用)
+export const STORAGE_KEYS = {
+  accessToken: 'yunxi.access_token',
+  userId: 'yunxi.user_id',
+  username: 'yunxi.username',
+}
+
+// ------------------- Auth 工具 -------------------
+
+export const getAuthToken = () => {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.accessToken) || ''
+  } catch (_) {
+    return ''
+  }
+}
+
+export const setAuthToken = (token) => {
+  try {
+    if (token) localStorage.setItem(STORAGE_KEYS.accessToken, token)
+    else localStorage.removeItem(STORAGE_KEYS.accessToken)
+  } catch (_) {}
+}
+
+export const clearAuthToken = () => setAuthToken('')
+
+/**
+ * 统一构造请求头: 若 localStorage 有 token 则注入 Authorization。
+ * 公开端点(register / login)也走这个 helper,只是没 token 时不报错。
+ */
+const authHeaders = (extra = {}) => {
+  const h = { ...extra }
+  const token = getAuthToken()
+  if (token) h['Authorization'] = `Bearer ${token}`
+  return h
 }
 
 /**
@@ -36,7 +79,7 @@ const normalizeAvatarPath = (user) => {
 }
 
 export const listUsers = async () => {
-  const response = await fetch(`${API_BASE_URL}/user/list`)
+  const response = await fetch(`${API_BASE_URL}/user/list`, { headers: authHeaders() })
   checkStatus(response)
   const data = await response.json()
   return Array.isArray(data) ? data.map(normalizeAvatarPath) : data
@@ -47,6 +90,7 @@ export const createUser = async (username) => {
   formData.append('username', username)
   const response = await fetch(`${API_BASE_URL}/user/create`, {
     method: 'POST',
+    headers: authHeaders(),  // FormData 模式不要 Content-Type, 浏览器自动带 boundary
     body: formData
   })
   checkStatus(response)
@@ -59,6 +103,7 @@ export const uploadAvatar = async (userId, file) => {
   formData.append('file', file)
   const response = await fetch(`${API_BASE_URL}/user/${userId}/avatar`, {
     method: 'POST',
+    headers: authHeaders(),
     body: formData
   })
   checkStatus(response)
@@ -72,7 +117,7 @@ export const uploadAvatar = async (userId, file) => {
 export const updateUserProfile = async (userId, data) => {
   const response = await fetch(`${API_BASE_URL}/user/${userId}/profile`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(data)
   })
   checkStatus(response)
@@ -80,28 +125,67 @@ export const updateUserProfile = async (userId, data) => {
 }
 
 export const getUserProfile = async (userId) => {
-  const response = await fetch(`${API_BASE_URL}/user/${userId}/profile`)
+  const response = await fetch(`${API_BASE_URL}/user/${userId}/profile`, { headers: authHeaders() })
   checkStatus(response)
   const data = await response.json()
   return normalizeAvatarPath(data)
 }
 
+/* --- Auth 公开端点(无 token) --- */
+
+/**
+ * 注册新用户并颁发 JWT。返回 { user_id, access_token, username, ... }
+ * 公开端点, 不带 Authorization。
+ */
+export const registerUser = async (username) => {
+  const response = await fetch(`${API_BASE_URL}/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username }),
+  })
+  checkStatus(response)
+  return await response.json()
+}
+
+/**
+ * 登录(简化版:凭 username 颁发 token)。返回 { user_id, access_token, ... }
+ * 公开端点, 不带 Authorization。
+ */
+export const loginUser = async (username) => {
+  const response = await fetch(`${API_BASE_URL}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username }),
+  })
+  checkStatus(response)
+  return await response.json()
+}
+
 /* --- 技能与 MCP 管理 --- */
 
 export const fetchSkillList = async () => {
-  const response = await fetch(`${API_BASE_URL}/skill/list`)
+  const response = await fetch(`${API_BASE_URL}/skill/list`, { headers: authHeaders() })
   checkStatus(response)
   return await response.json()
 }
 
 export const reloadSkills = async () => {
-  const response = await fetch(`${API_BASE_URL}/skill/reload`, { method: 'POST' })
+  const response = await fetch(`${API_BASE_URL}/skill/reload`, {
+    method: 'POST',
+    headers: authHeaders(),
+  })
   checkStatus(response)
   return await response.json()
 }
 
 export const fetchMcpStatus = async () => {
-  const response = await fetch(`${API_BASE_URL}/skill/mcp/status`)
+  const response = await fetch(`${API_BASE_URL}/skill/mcp/status`, { headers: authHeaders() })
+  checkStatus(response)
+  return await response.json()
+}
+
+export const fetchToolSchemas = async () => {
+  const response = await fetch(`${API_BASE_URL}/skill/tools`, { headers: authHeaders() })
   checkStatus(response)
   return await response.json()
 }
@@ -109,13 +193,13 @@ export const fetchMcpStatus = async () => {
 /* --- 会话管理 --- */
 
 export const listSessions = async (userId = 'guest_user') => {
-  const response = await fetch(`${API_BASE_URL}/chat/sessions?user_id=${userId}`)
+  const response = await fetch(`${API_BASE_URL}/chat/sessions?user_id=${userId}`, { headers: authHeaders() })
   if (!response.ok) throw new Error('加载会话列表失败')
   return await response.json()
 }
 
 export const getSessionMessages = async (sessionId) => {
-  const response = await fetch(`${API_BASE_URL}/chat/session/${sessionId}/messages`)
+  const response = await fetch(`${API_BASE_URL}/chat/session/${sessionId}/messages`, { headers: authHeaders() })
   if (!response.ok) throw new Error('加载消息历史失败')
   return await response.json()
 }
@@ -123,6 +207,7 @@ export const getSessionMessages = async (sessionId) => {
 export const createSession = async (userId = 'guest_user') => {
   const response = await fetch(`${API_BASE_URL}/chat/session?user_id=${userId}`, {
     method: 'POST',
+    headers: authHeaders(),
   })
   if (!response.ok) throw new Error('创建会话失败')
   const data = await response.json()
@@ -132,6 +217,7 @@ export const createSession = async (userId = 'guest_user') => {
 export const deleteSession = async (sessionId) => {
   const response = await fetch(`${API_BASE_URL}/chat/session/${sessionId}`, {
     method: 'DELETE',
+    headers: authHeaders(),
   })
   if (!response.ok) throw new Error('删除会话失败')
   return await response.json()
@@ -144,6 +230,7 @@ export const deleteSession = async (sessionId) => {
 export const clearAllSessions = async (userId = 'guest_user') => {
   const response = await fetch(`${API_BASE_URL}/chat/sessions?user_id=${userId}`, {
     method: 'DELETE',
+    headers: authHeaders(),
   })
   if (!response.ok) throw new Error('清空会话失败')
   return await response.json()
@@ -154,7 +241,7 @@ export const clearAllSessions = async (userId = 'guest_user') => {
 export const submitFeedback = async (sessionId, payload) => {
   const response = await fetch(`${API_BASE_URL}/chat/session/${sessionId}/feedback`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   })
   if (!response.ok) {
@@ -168,6 +255,7 @@ export const submitFeedback = async (sessionId, payload) => {
 export const getSessionFeedback = async (sessionId) => {
   const response = await fetch(`${API_BASE_URL}/chat/session/${sessionId}/feedback`, {
     method: 'GET',
+    headers: authHeaders(),
   })
   if (!response.ok) {
     throw new Error(`获取反馈失败: ${response.status}`)
@@ -342,11 +430,10 @@ export const fetchAgentStream = async (sessionId, prompt, onEvent, signal) => {
   try {
     response = await fetch(`${API_BASE_URL}/chat/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         session_id: sessionId,
         prompt: prompt,
-        model: 'glm-4-flash',
       }),
       signal: controller.signal,
     })

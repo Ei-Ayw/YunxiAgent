@@ -23,10 +23,21 @@ import {
   ElDropdownMenu,
   ElDropdownItem,
   ElDialog,
+  ElDrawer,
   ElForm,
   ElFormItem,
   ElPopover,
   ElEmpty,
+  ElCard,
+  ElTag,
+  ElTable,
+  ElTableColumn,
+  ElTabs,
+  ElTabPane,
+  ElAlert,
+  ElSelect,
+  ElOption,
+  ElUpload,
 } from 'element-plus'
 // 只引入基础样式,组件样式由按需自动 tree-shake
 import 'element-plus/theme-chalk/base.css'
@@ -75,10 +86,21 @@ app.use(ElDropdown)
 app.use(ElDropdownMenu)
 app.use(ElDropdownItem)
 app.use(ElDialog)
+app.use(ElDrawer)
 app.use(ElForm)
 app.use(ElFormItem)
 app.use(ElPopover)
 app.use(ElEmpty)
+app.use(ElCard)
+app.use(ElTag)
+app.use(ElTable)
+app.use(ElTableColumn)
+app.use(ElTabs)
+app.use(ElTabPane)
+app.use(ElAlert)
+app.use(ElSelect)
+app.use(ElOption)
+app.use(ElUpload)
 
 // 移除暗色主题,切换为默认(白色)主题
 document.documentElement.classList.remove('dark')
