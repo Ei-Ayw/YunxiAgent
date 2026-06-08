@@ -33,9 +33,9 @@ const handleAddUser = async () => {
   }
 }
 
-// P1-2: 关闭 dropdown 后再弹 dialog,避免点击穿透
+// P1-2 修复: el-dropdown 没有 hide() 方法,直接弹 dialog 即可。
+// 点击事件触发后 dropdown 会因失焦自动关闭,不需要手动调。
 const handleCreateClick = () => {
-  dropdownRef.value?.hide()
   setTimeout(() => { showCreateDialog.value = true }, 80)
 }
 
@@ -44,7 +44,6 @@ const handleSwitch = (user) => {
 }
 
 const handleLogout = async () => {
-  dropdownRef.value?.hide()
   try {
     await ElMessageBox.confirm(
       '确定要登出当前账号吗?登出后会保留本地数据,但下次访问需要重新登录。',
