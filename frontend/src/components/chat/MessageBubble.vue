@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useChatStore } from '../../stores/chatStore'
 import { buildLangfuseTraceUrl } from '../../api/agent'
 import { renderMarkdown } from '../../utils/markdown'
+import SqlResultCard from '../agent/SqlResultCard.vue'
 import 'highlight.js/styles/github.css'
 
 const props = defineProps({
@@ -24,6 +25,10 @@ const isGhostAssistant = computed(() => {
 const stageLabel = (stage) => {
   if (stage === 'reasoning_start') return '开始'
   if (stage === 'tool_call') return '工具调用'
+  if (stage === 'understanding_start') return '数据理解'
+  if (stage === 'understanding_done') return '理解完成'
+  if (stage === 'insight_start') return '洞察生成'
+  if (stage === 'insight_done') return '洞察完成'
   if (stage === 'tool_result') return '工具结果'
   if (stage === 'time_cost') return '耗时'
   if (stage === 'reasoning_end') return '结束'
@@ -57,7 +62,7 @@ const currentRating = computed(() => {
 
 const handleRate = (rating) => {
   if (!traceId.value) {
-    chatStore.errorMessage = '本次对话没有 langfuse trace_id,无法反馈(可能 langfuse 未启用)'
+    chatStore.setError('本次对话没有 langfuse trace_id,无法反馈(可能 langfuse 未启用)')
     return
   }
   chatStore.rateLastReply(rating, { traceId: traceId.value, messageId: props.message.id })
@@ -84,6 +89,16 @@ const handleRate = (rating) => {
         <!-- Markdown content -->
         <div v-else class="markdown-body" v-html="renderedContent"></div>
 
+        <!-- P5: SQL 结果卡片 (来自 tool_results.sql) -->
+        <SqlResultCard
+          v-if="message && message.tool_results && message.tool_results.sql"
+          :sql="message.tool_results.sql.generated_sql"
+          :columns="message.tool_results.sql.columns"
+          :rows="message.tool_results.sql.rows"
+          :exec_ms="message.tool_results.sql.exec_ms"
+          :row_count="message.tool_results.sql.row_count"
+        />
+
         <!-- Status footer after content -->
         <div v-if="status && message.content" class="status-footer">
           <svg class="spin-icon" width="var(--icon-xs)" height="var(--icon-xs)" viewBox="0 0 12 12">
@@ -95,26 +110,6 @@ const handleRate = (rating) => {
 
         <!-- Typing cursor -->
         <span v-if="isTyping && !status" class="cursor"></span>
-      </div>
-
-      <!-- Trace round card (新结构) -->
-      <div v-if="isTraceRound" class="trace-card trace-round">
-        <button
-          class="trace-header"
-          :aria-expanded="!traceCollapsed"
-          aria-controls="trace-body"
-          @click="toggleTrace"
-        >
-          <span>{{ message.title || `第 ${message.round} 轮推理` }}</span>
-          <span class="trace-status" :class="message.status">{{ message.status === 'success' ? '✅ 成功' : message.status === 'error' ? '❌ 失败' : '⏳ 执行中' }}</span>
-        </button>
-        <div class="trace-summary">{{ message.summary || '步骤已记录' }}</div>
-        <div v-show="!traceCollapsed" class="trace-body">
-          <div v-for="(s, idx) in message.events || []" :key="idx" class="trace-stage-row">
-            <span class="trace-stage-name">{{ stageLabel(s.stage) }}</span>
-            <span class="trace-stage-text">{{ s.summary || s.content }}</span>
-          </div>
-        </div>
       </div>
 
       <!-- Trace step card (兼容旧结构) -->
