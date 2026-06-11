@@ -68,7 +68,7 @@ const checkStatus = (response) => {
     // 用 dispatchEvent 让 main.js / router 都能听到,避免循环 import。
     try {
       clearAuthToken()
-      localStorage.removeItem('yunxi.userId')
+      localStorage.removeItem(STORAGE_KEYS.userId)
       // 通知 App 层:401 触发了,需要重新路由
       window.dispatchEvent(new CustomEvent('yunxi:auth-401', {
         detail: { url: response.url, status: 401 }
@@ -166,13 +166,17 @@ export const registerUser = async (username) => {
  * 公开端点, 不带 Authorization。
  */
 export const loginUser = async (username) => {
+  console.log('[agent.js] loginUser called, fetching:', `${API_BASE_URL}/auth/login`)
   const response = await fetch(`${API_BASE_URL}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username }),
   })
+  console.log('[agent.js] loginUser response status:', response.status)
   checkStatus(response)
-  return await response.json()
+  const data = await response.json()
+  console.log('[agent.js] loginUser response data:', data)
+  return data
 }
 
 /* --- 技能与 MCP 管理 --- */
@@ -207,23 +211,23 @@ export const fetchToolSchemas = async () => {
 /* --- 会话管理 --- */
 
 export const listSessions = async (userId = 'guest_user') => {
-  const response = await fetch(`${API_BASE_URL}/chat/sessions?user_id=${userId}`, { headers: authHeaders() })
-  if (!response.ok) throw new Error('加载会话列表失败')
+  const response = await fetch(`${API_BASE_URL}/chat/sessions`, { headers: authHeaders() })
+  checkStatus(response)
   return await response.json()
 }
 
 export const getSessionMessages = async (sessionId) => {
   const response = await fetch(`${API_BASE_URL}/chat/session/${sessionId}/messages`, { headers: authHeaders() })
-  if (!response.ok) throw new Error('加载消息历史失败')
+  checkStatus(response)
   return await response.json()
 }
 
 export const createSession = async (userId = 'guest_user') => {
-  const response = await fetch(`${API_BASE_URL}/chat/session?user_id=${userId}`, {
+  const response = await fetch(`${API_BASE_URL}/chat/session`, {
     method: 'POST',
     headers: authHeaders(),
   })
-  if (!response.ok) throw new Error('创建会话失败')
+  checkStatus(response)
   const data = await response.json()
   return data.session_id
 }
@@ -233,7 +237,7 @@ export const deleteSession = async (sessionId) => {
     method: 'DELETE',
     headers: authHeaders(),
   })
-  if (!response.ok) throw new Error('删除会话失败')
+  checkStatus(response)
   return await response.json()
 }
 
@@ -242,11 +246,11 @@ export const deleteSession = async (sessionId) => {
  * 返回 { status, deleted, message }
  */
 export const clearAllSessions = async (userId = 'guest_user') => {
-  const response = await fetch(`${API_BASE_URL}/chat/sessions?user_id=${userId}`, {
+  const response = await fetch(`${API_BASE_URL}/chat/sessions`, {
     method: 'DELETE',
     headers: authHeaders(),
   })
-  if (!response.ok) throw new Error('清空会话失败')
+  checkStatus(response)
   return await response.json()
 }
 
@@ -258,10 +262,7 @@ export const submitFeedback = async (sessionId, payload) => {
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   })
-  if (!response.ok) {
-    const text = await response.text()
-    throw new Error(`反馈提交失败: ${response.status} ${text || ''}`)
-  }
+  checkStatus(response)
   return await response.json()
 }
 
@@ -271,9 +272,7 @@ export const getSessionFeedback = async (sessionId) => {
     method: 'GET',
     headers: authHeaders(),
   })
-  if (!response.ok) {
-    throw new Error(`获取反馈失败: ${response.status}`)
-  }
+  checkStatus(response)
   return response.json()
 }
 
@@ -455,7 +454,10 @@ export const fetchAgentStream = async (sessionId, prompt, onEvent, signal) => {
     // P1-防御: 无论 AbortError 还是普通网络错误,都先清掉外层 120s 计时器,
     // 避免 setTimeout 引用已 reject 的 controller,直到 120s 后才释放。
     clearTimeout(timeoutId)
-    if (err?.name === 'AbortError' || controller.signal.aborted) {
+    if (err?.name === 'AbortError') {
+      throw err
+    }
+    if (controller.signal.aborted) {
       const e = new Error('SSE 请求超时或被中止')
       e.name = 'AbortError'
       throw e
@@ -465,9 +467,14 @@ export const fetchAgentStream = async (sessionId, prompt, onEvent, signal) => {
 
   if (!response.ok) {
     clearTimeout(timeoutId)
-    throw new Error(`请求失败,HTTP 状态码: ${response.status}`)
+    checkStatus(response)
+    // checkStatus 对非 401 也会抛错,走到这里说明是其他 HTTP 错误
   }
 
+  if (!response.body) {
+    clearTimeout(timeoutId)
+    throw new Error('响应体为空,无法读取流式数据')
+  }
   const reader = response.body.getReader()
   const decoder = new TextDecoder('utf-8')
   let done = false
@@ -520,6 +527,7 @@ export const fetchAgentStream = async (sessionId, prompt, onEvent, signal) => {
         for (const evt of events) {
           if (processLines(evt)) {
             clearTimeout(timeoutId)
+            reader.cancel().catch(() => {})
             return
           }
         }
@@ -536,5 +544,23 @@ export const fetchAgentStream = async (sessionId, prompt, onEvent, signal) => {
 
   if (!emittedUsefulEvent) {
     onEvent('error', '本次流式响应未返回可渲染内容,请查看后端日志。')
+  }
+}
+
+/**
+ * P5: 解析单条 SSE 事件块。
+ * 接受 "data: {...}\n\n" 形式;支持 [DONE] 哨兵。
+ * 失败返回 null(让调用方选择是忽略还是上报)。
+ */
+export function parseSseEvent(rawChunk) {
+  if (typeof rawChunk !== "string") return null;
+  const m = rawChunk.match(/^data:\s*(.*?)\n\n/s);
+  if (!m) return null;
+  const body = m[1];
+  if (body === "[DONE]") return { done: true };
+  try {
+    return JSON.parse(body);
+  } catch {
+    return null;
   }
 }
