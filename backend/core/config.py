@@ -41,6 +41,36 @@ class Settings(BaseSettings):
     # Agent 默认系统提示词
     DEFAULT_SYSTEM_PROMPT: str = "你是由云熙开发的强大 Agent 助手。请遵循 ReAct 思路通过工具回答问题。"
 
+    # ======================== NL2SQL 配置 ========================
+    # NL2SQL 工具开关: True 时 nl2sql 工具注册到 ToolRegistry,LLM 通过 FC 调用
+    # 不影响 ReAct 多轮循环 — LLM 调工具后继续推理、分析、综合回答
+    NL2SQL_ENABLED: bool = True
+    # Schema 缓存 TTL (秒)
+    NL2SQL_SCHEMA_CACHE_TTL: int = 300
+    # SQL 执行结果最大行数
+    NL2SQL_MAX_RESULT_ROWS: int = 1000
+    # SQL 执行结果最大列数
+    NL2SQL_MAX_RESULT_COLUMNS: int = 50
+    # SQL 执行超时 (秒)
+    NL2SQL_QUERY_TIMEOUT_SEC: float = 30.0
+
+    # ======================== Data Analysis 配置 ========================
+    # 数据分析工具开关: True 时 data_analysis 工具注册到 ToolRegistry
+    # A2A 模式: 主 Agent 通过 FC 调用 data_analysis,工具内部拆为两步
+    #   Step1 数据理解(快速模型) → 结构化统计摘要
+    #   Step2 洞察生成(深度模型) → 业务洞察与建议
+    DATA_ANALYSIS_ENABLED: bool = True
+    # 数据理解模型(快速/低成本,用于统计摘要提取)
+    # 当前 MiniMax-M3 是唯一模型,快速/深度通过 max_tokens + temperature 区分
+    # 后续如有更轻量模型(如 MiniMax-M1),可替换此配置
+    DATA_ANALYSIS_UNDERSTANDING_MODEL: str = "MiniMax-M3"
+    # 洞察生成模型(深度/高质量,用于业务洞察与建议)
+    DATA_ANALYSIS_INSIGHT_MODEL: str = "MiniMax-M3"
+    # 理解步骤 max_tokens (快速模型,低 token 产出)
+    DATA_ANALYSIS_UNDERSTANDING_MAX_TOKENS: int = 800
+    # 洞察步骤 max_tokens (深度模型,长文本产出)
+    DATA_ANALYSIS_INSIGHT_MAX_TOKENS: int = 1500
+
     # 日志配置
     LOG_LEVEL: str = "INFO"
     LOG_DIR: str = "data/logs"
@@ -159,6 +189,39 @@ class Settings(BaseSettings):
     HISTORY_RETRIEVAL_TOP_K: int = 5      # 最终返回的检索结果数
     HISTORY_RETRIEVAL_CANDIDATES: int = 20  # 粗召回候选数
     TIME_DECAY_LAMBDA: float = 0.01       # 时间衰减因子
+
+    # --- 2026-06-11 数据智能体平台 v2 配置 ---
+    # F0/P1 Tooling
+    TOOL_DEFAULT_TIMEOUT_S: int = 30
+    TOOL_RETRY_MAX: int = 2
+    TOOL_RETRY_BACKOFF_S: float = 0.5
+    TOOL_CIRCUIT_FAIL_THRESHOLD: int = 5
+    TOOL_CIRCUIT_COOLDOWN_S: int = 30
+    TOOL_OUTPUT_EXCERPT_BYTES: int = 8192
+
+    # F0/P2 Retrieval
+    METADATA_INDEX_NAME: str = "yunxi_metadata_v1"
+    METADATA_BM25_K: int = 50
+    METADATA_VECTOR_K: int = 30
+    METADATA_RRF_K: int = 60
+    METADATA_TIME_DECAY_HALF_LIFE_DAYS: int = 30
+    METADATA_HNSW_M: int = 32
+    METADATA_HNSW_EF_CONSTRUCTION: int = 200
+
+    # F0/P3 Observability
+    KAFKA_TOPIC_ARCHIVE: str = "memory.archive"
+    KAFKA_TOPIC_FEEDBACK: str = "feedback.events"
+    KAFKA_TOPIC_SQL_TRACE: str = "sql.trace"
+    KAFKA_DLQ_TOPIC: str = "yunxi.dlq"
+    KAFKA_CONSUMER_GROUP_FLYWHEEL: str = "flywheel-builder"
+
+    # F0/P4 Flywheel
+    FLYWHEEL_MIN_SAMPLES_BATCH: int = 64
+    FLYWHEEL_VERIFIER_MODEL: str = "MiniMax-M3"
+    FLYWHEEL_REWARD_HIGH: float = 1.0
+    FLYWHEEL_REWARD_LOW: float = -1.0
+    FLYWHEEL_RLVR_BATCH: int = 16
+    FLYWHEEL_RLVR_KL_COEF: float = 0.05
 
     # 指向项目根目录的 .env 文件
     model_config = SettingsConfigDict(
