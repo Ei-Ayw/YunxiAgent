@@ -279,6 +279,27 @@ yunxiAgent/
 | **NL2SQLTool** | FC 注册入口，LLM 通过 `nl2sql(question, tables?)` 调用 |
 | **DataAnalysisTool** | 两步 Agent 箋: Step1 统计摘要(快速模型) → Step2 业务洞察(深度模型) |
 
+### Text-to-SQL 子系统(`backend/text2sql/`,P6-P12 新交付)
+
+7 步链路:实体识别 → Schema Graph 检索 → 合法 Join 规划 → SQL 生成(3B 4-bit MLX)→ SQL 安全校验(11 规则)→ EXPLAIN 成本检查 → 只读执行(`SET TRANSACTION READ ONLY`)→ 客服回复。**意图路由**(20 模板覆盖 20-40% 流量,≤500ms 跳过模型)+ 一次修复 + 降级链路。
+
+| 子模块 | 路径 | 职责 |
+|--------|------|------|
+| `schemas/` | business_tables.py / runner.py | 15 张业务表 + 30+ 索引 + GIN trgm |
+| `generation/` | products/customers/orders/inventory/refunds/aliases/daily_agg/orchestrator/validator.py | 百万级数据生成器(4 档)+ 一致性校验 |
+| `graph/` | builder.py / metrics.py / aliases.py / exporter.py | 离线构建:信息抽取 + 52 业务指标 + 200-400 万别名 |
+| `retrieval/` | hybrid_retriever / expander / path_planner / mschema / context.py | 在线检索:混合召回 + 2 跳扩展 + Dijkstra/Steiner Tree + M-Schema |
+| `inference/` | mlx_backend.py / sql_extractor.py | 3B 4-bit MLX 推理(懒加载 + Mock fallback) |
+| `prompts/` | builder.py / feishot.py | Prompt Builder(M-Schema + 1-3 few-shot) |
+| `intent/` | router / templates / slots / render.py | 意图路由 + 20 模板签名 + 槽位提取 |
+| `guard/` | sqlglot_validator / explain_checker.py | SQL 安全 11 规则 + EXPLAIN 成本预检 |
+| `executors/` | readonly_executor.py | `SET TRANSACTION READ ONLY` + statement_timeout=800ms |
+| `validation/` | result_validator / response_renderer.py | 结果校验 + 客服模板 |
+| `observability/` | query_logger / metrics / kafka_emitter.py | query_log 落库 + Prometheus + SqlTraceEvent |
+| `orchestrator.py` | 顶层 | 10 状态机(RECEIVED→...→ANSWER_RENDERED)+ 一次修复 + 降级 |
+
+业务路由: `/api/v1/t2sql/{query, stream, feedback, health, metrics}` (5 端点,前缀 `/api/v1/t2sql`)。前端 Tab 嵌进 `ChatView`(顶部"对话"/"Text-to-SQL"切换)。
+
 ---
 
 ## P12 验收 (Text-to-SQL)
@@ -402,6 +423,39 @@ make fmt       # ruff format + 前端 prettier
 make health    # curl 健康检查
 make clean     # 清缓存 / venv / node_modules
 ```
+
+---
+
+## 完整文档索引
+
+设计阶段产出、实施方案、运行手册、状态机说明 — 全部链齐。
+
+### 顶层技术方案与调整说明
+
+| 文档 | 说明 | 行数 |
+|------|------|------|
+| [`nosql方案.md`](nosql方案.md) | **主技术方案**(从 3210 行精炼到 642 行):Schema Graph + 意图路由 + 3B 4-bit MLX + 11 规则 SQL 校验 + `SET TRANSACTION READ ONLY`,面向项目团队阅读 | 642 |
+| [`调整.md`](调整.md) | **4 大调整方向源**:Text-to-SQL 模型 3B 4-bit / MLX-LM 推理 / Mac 统一内存分档 / 意图模板高频通道 | 16 |
+
+### Text-to-SQL 子系统运行手册(`docs/text2sql/`)
+
+| 文档 | 章节 | 关键内容 |
+|------|------|----------|
+| [`docs/text2sql/runbook.md`](docs/text2sql/runbook.md) | 12 章节 | **Mac 本地跑通指南**:环境准备 → 权重下载(`scripts/download_xiyansql.sh`)→ DB 初始化 → Graph 构建 → 数据生成(4 档)→ 服务启动 → 5 端点冒烟 → 故障排查 |
+| [`docs/text2sql/orchestrator.md`](docs/text2sql/orchestrator.md) | 状态机 | **10 状态流水线**`RECEIVED → NORMALIZED → GRAPH_PLANNED → SQL_GENERATED → SQL_VALIDATED → QUERY_EXECUTED → RESULT_VALIDATED → ANSWER_RENDERED`;一次修复点 + 降级路径;延迟分摊图 |
+| [`docs/text2sql/generation.md`](docs/text2sql/generation.md) | 数据生成 | **百万级数据生成器**(products/customers/orders/inventory/refunds/aliases/daily_agg);Zipf 品牌分布;4 档规模(TINY/DEV/STAGING/FULL);FK/金额/时间/EAV 4 类一致性校验 |
+
+### 实施计划
+
+| 文档 | 说明 |
+|------|------|
+| [`docs/superpowers/plans/2026-06-11-data-agent-platform.md`](docs/superpowers/plans/2026-06-11-data-agent-platform.md) | 4 大方向 P1-P12 完整 plan:每阶段文件清单 + TDD 步骤 + 验收标准;按"并行程序员分工"组织 |
+
+### 路线图
+
+| 文档 | 说明 |
+|------|------|
+| [`docs/superpowers/specs/2026-06-11-data-agent-platform-design.md`](docs/superpowers/specs/2026-06-11-data-agent-platform-design.md) | 设计 spec(已交付,4 方向) |
 
 ---
 
