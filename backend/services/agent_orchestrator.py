@@ -46,6 +46,7 @@ from backend.services.memory.session_cache import session_cache
 from backend.services.memory.context_assembler import ContextAssembler
 from backend.services.memory.history_retriever import HistoryRetriever
 from backend.services.tool_manager import registry
+from backend.services.tools.registry_v2 import registry_v2
 from backend.services.skill_manager import skill_manager
 
 
@@ -496,37 +497,19 @@ class AgentOrchestrator:
                     async def run_tool(tc):
                         fname = tc["function"]["name"]
                         fargs_str = tc["function"]["arguments"]
-
-                        tool_span = langfuse_span(
-                            f"agent.tool.{fname}",
-                            as_type="tool",  # 工具观测用 tool 类型,Agent Graphs 才会展开
-                            input={"arguments": fargs_str or "{}", "call_id": tc.get("id", "")},
-                            metadata={
-                                "tool.name": fname,
-                                "agent.turn": current_turn,
-                                "tool.call_id": tc.get("id", ""),
-                                "tool.args.length": len(fargs_str or ""),
-                            },
-                        )
-                        observation = ""
                         try:
-                            try:
-                                args = json.loads(fargs_str)
-                                tool = registry.get_tool(fname)
-                                if tool:
-                                    logger.info(f"并发执行工具 {fname}")
-                                    observation = await tool.execute(**args)
-                                    tool_span.set_metadata(tool_status="success")
-                                else:
-                                    observation = f"错误: 工具 '{fname}' 未找到。"
-                                    tool_span.set_metadata(tool_status="not_found")
-                            except Exception as e:
-                                logger.exception(f"工具执行异常: {e}")
-                                observation = f"出错: {str(e)}"
-                                tool_span.set_metadata(tool_status="error", tool_error=str(e)[:200])
-                        finally:
-                            tool_span.end(output=str(observation)[:8000])
+                            args = json.loads(fargs_str) if fargs_str else {}
+                        except Exception:
+                            args = {}
 
+                        # P1: 统一走 ToolRegistryV2(自动 retry/breaker/record)
+                        observation = await registry_v2.invoke(
+                            tool_name=fname,
+                            args=args,
+                            session_id=session_id,
+                            user_id=user_id,
+                            trace_id=get_current_trace_id(),
+                        )
                         return tc["id"], fname, str(observation)
 
                     # 向前端提示正在执行
