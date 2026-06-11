@@ -28,6 +28,7 @@ from backend.api.v1.chat_router import router as chat_router
 from backend.api.v1.user_router import router as user_router
 from backend.api.v1.skill_router import router as skill_router
 from backend.api.v1.auth_router import router as auth_router
+from backend.api.v1.t2sql_router import router as t2sql_router
 from backend.core.logger import logger
 from backend.core.config import settings
 
@@ -52,6 +53,9 @@ async def lifespan(app: FastAPI):
     init_langfuse()
     # 1. 初始化数据库
     await db.initialize_tables()
+    # 1b. 初始化 Text-to-SQL 业务表 + Graph/Metric/Alias 库
+    from backend.text2sql.schemas.runner import ensure_business_tables
+    await ensure_business_tables()
     # 2. 初始化核心依赖 (工具发现、LLM、三层记忆系统)
     await initialize_global_dependencies()
     # 3. 初始化 MCP 连接 & 映射工具
@@ -219,6 +223,13 @@ def create_app() -> FastAPI:
         auth_router,
         prefix="/api/v1/auth",
         tags=["auth"],
+    )
+
+    # P10: Text-to-SQL 业务路由
+    application.include_router(
+        t2sql_router,
+        prefix="/api/v1/t2sql",
+        tags=["text2sql"],
     )
 
     @application.get("/", tags=["健康检查"])
