@@ -12,6 +12,7 @@
  */
 
 const API_BASE_URL = 'http://localhost:8000/api/v1'
+export { API_BASE_URL }
 const API_ORIGIN = API_BASE_URL.replace('/api/v1', '')
 
 // Langfuse SaaS 域名。生产可由 .env 注入 VITE_LANGFUSE_HOST 覆盖。

@@ -212,3 +212,19 @@ body {
   opacity: 0;
   transform: translateY(12px);
 }
+
+/* ============================================
+ * P11: Text-to-SQL Tab 通用样式
+ * 仅追加,不动既有规则
+ * ============================================ */
+
+.t2sql-channel-template {
+  background: rgba(52, 199, 89, 0.12);
+  color: var(--brand-success);
+}
+
+.t2sql-channel-model {
+  background: rgba(0, 113, 227, 0.12);
+  color: var(--accent);
+}
+
