@@ -78,8 +78,20 @@ class Database:
             async with session.begin():
                 await session.execute(text(sql), params)
 
+    async def execute_write(self, sql: str, params: dict = {}) -> List[Dict[str, Any]]:
+        """执行写操作并返回结果(用于 INSERT ... RETURNING 等需要读回数据的写操作)。
+
+        与 execute() 相同的事务保证(session.begin() + 自动 commit),
+        但返回查询结果行,而非仅确认执行完成。
+        与 fetch_all() 的区别: fetch_all() 不开事务,写操作不会提交。
+        """
+        async with self.session_factory() as session:
+            async with session.begin():
+                result = await session.execute(text(sql), params)
+                return [dict(row) for row in result.mappings()]
+
     async def fetch_all(self, sql: str, params: dict = {}) -> List[Dict[str, Any]]:
-        """查询多行"""
+        """查询多行(只用于 SELECT,写操作请用 execute 或 execute_write)"""
         async with self.session_factory() as session:
             result = await session.execute(text(sql), params)
             return [dict(row) for row in result.mappings()]
@@ -136,7 +148,7 @@ class Database:
                 id SERIAL PRIMARY KEY,
                 session_id TEXT NOT NULL,
                 user_id TEXT NOT NULL,
-                message_id INTEGER,
+                message_id TEXT,
                 trace_id TEXT,
                 rating TEXT NOT NULL,
                 comment TEXT,
@@ -150,12 +162,44 @@ class Database:
             """CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages (session_id, id DESC)""",
             # P0-5: 加速 list_sessions (WHERE user_id=? ORDER BY updated_at DESC)
             """CREATE INDEX IF NOT EXISTS idx_sessions_user_updated ON sessions (user_id, updated_at DESC)""",
+            # P4 Flywheel: 训练样本表(SFT/DPO/RLVR 共享),uq_flywheel_trace 保证幂等
+            """CREATE TABLE IF NOT EXISTS flywheel_samples (
+                id SERIAL PRIMARY KEY,
+                task TEXT NOT NULL,
+                nl TEXT NOT NULL,
+                schema_json JSONB,
+                sql TEXT,
+                preferred_sql TEXT,
+                rejected_sql TEXT,
+                reward REAL,
+                source TEXT,
+                trace_id TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                CONSTRAINT uq_flywheel_trace UNIQUE (trace_id)
+            )""",
+            """CREATE INDEX IF NOT EXISTS idx_flywheel_task ON flywheel_samples (task)""",
+            """CREATE INDEX IF NOT EXISTS idx_flywheel_created ON flywheel_samples (created_at DESC)""",
         ]
         
         async with self.engine.begin() as conn:
             for cmd in commands:
                 await conn.execute(text(cmd))
         logger.info("PostgreSQL 数据表结构初始化校验通过")
+
+    # -----------------------------------------------------------------------
+    # Feedback 查询: 前端加载历史反馈合并到消息 rating
+    # -----------------------------------------------------------------------
+    async def get_session_feedback(self, session_id: str) -> List[Dict[str, Any]]:
+        """查询指定会话的所有反馈记录(按最新优先)"""
+        return await self.fetch_all(
+            """
+            SELECT id, session_id, user_id, message_id, trace_id, rating, comment, created_at
+            FROM message_feedback
+            WHERE session_id = :session_id
+            ORDER BY created_at DESC
+            """,
+            {"session_id": session_id},
+        )
 
     async def close(self):
         """关闭引擎"""
