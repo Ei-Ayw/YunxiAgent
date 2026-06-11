@@ -281,6 +281,20 @@ yunxiAgent/
 
 ---
 
+## P12 验收 (Text-to-SQL)
+
+Text-to-SQL 子系统(P6-P12)已完整交付。P12 验收配套:
+
+- **E2E 集成测试**: `tests/e2e/test_t2sql_e2e.py` — 7 个 test,覆盖状态机全链路(模板/模型/一次修复/NEED_CLARIFICATION/SQL_REJECTED/query_log/Kafka)
+- **验收指标测试**: `tests/e2e/test_t2sql_acceptance.py` — 6 个 test,对照 entity 命中率/表召回/危险 SQL/P95 延迟/模板覆盖率
+- **准确率评测脚本**: `scripts/eval_t2sql_accuracy.py` — 支持 dryrun / 真 PG,输出 `data/reports/t2sql_accuracy_{ts}.json`
+- **Mac 跑通指南**: [`docs/text2sql/runbook.md`](docs/text2sql/runbook.md) — 12 章节,从 PG 初始化到故障排查
+- **一键跑通脚本**: `bash scripts/dev_e2e_mac.sh --check`(前置检查) / `bash scripts/dev_e2e_mac.sh`(真跑全链路,30-60 分钟)
+
+累计 73 + 13 + 5 = **91 个 text2sql 测过**。跑 `pytest tests/text2sql/ tests/e2e/test_t2sql_*.py -q` 验证。
+
+---
+
 ## 环境变量
 
 完整列表见 [.env.example](.env.example)。
