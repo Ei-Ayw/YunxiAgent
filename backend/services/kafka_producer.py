@@ -112,6 +112,34 @@ class KafkaArchiveProducer:
             logger.error(f"Kafka 发送异常 [{session_id[:8]}]: {e}", exc_info=True)
             return False
 
+    async def publish_json(
+        self,
+        topic: str,
+        key: str = "",
+        value: Optional[dict] = None,
+    ) -> bool:
+        """
+        P3: 通用 publish,供 TraceAggregator 推送任意事件。
+        Kafka 不可用时返回 False,调用方应 fallback。
+        """
+        if not self._started or self._producer is None:
+            return False
+        if value is None:
+            return False
+        try:
+            await self._producer.send_and_wait(
+                topic,
+                value=value,
+                key=key.encode("utf-8") if key else None,
+            )
+            return True
+        except KafkaError as e:
+            logger.error(f"Kafka send_and_wait 失败 [{topic}]: {e}")
+            return False
+        except Exception as e:
+            logger.error(f"Kafka send_and_wait 异常 [{topic}]: {e}", exc_info=True)
+            return False
+
     async def stop(self):
         """停止生产者并 flush 剩余消息。"""
         if self._producer:
