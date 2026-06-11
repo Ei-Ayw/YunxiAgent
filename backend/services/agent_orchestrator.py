@@ -14,8 +14,15 @@ v2.0 改造要点:
 v2.1 P0 性能改造:
 - P0-1 ReAct 一次 25 次串行 PG 写 -> 批量 (add_messages_bulk)
 - P0-2 _active_sessions 进程内 dict -> Redis SETNX 分布式锁
+
+v3.0 NL2SQL 改造:
+- NL2SQL 作为 ReAct 循环内的工具(通过 ToolRegistry 注册)
+- LLM 可通过 FC 调用 nl2sql 工具 → 拿到数据 → 继续推理 → 最终回答
+- 多轮 ReAct 保证客服场景需要: 数据查询 → 结果分析 → 追加查询 → 综合回答
+- NL2SQL_ENABLED 控制工具是否注册,不影响 ReAct 循环本身
 """
 import json
+import re
 import asyncio
 import time
 import uuid
@@ -127,8 +134,13 @@ class AgentOrchestrator:
             return
         try:
             model = kwargs.get("model", settings.DEFAULT_MODEL)
+            # trace name 包含用户提问摘要,让 Langfuse 列表视图一眼可辨
+            # 截取前 40 字避免超长 name;strip 换行/空格让 UI 显示干净
+            _prompt_excerpt = prompt.replace("\n", " ").strip()[:40]
+            _trace_name = f"chat · {_prompt_excerpt}" if _prompt_excerpt else "chat"
             with langfuse_trace(
-                "agent.chat_stream",
+                _trace_name,
+                input={"prompt": prompt},  # 用户问题显示在顶层 trace input
                 session_id=session_id,
                 as_type="agent",  # 触发 Langfuse Agent Graphs 视图
                 tags=["feature:chat", f"model:{model}"],
@@ -142,8 +154,13 @@ class AgentOrchestrator:
                 tid = get_current_trace_id()
                 if tid:
                     yield f"data: {json.dumps({'langfuse': {'trace_id': tid}}, ensure_ascii=False)}\n\n"
+
+                # v3.0: NL2SQL 作为 ReAct 循环内的工具,不走 bypass
+                # nl2sql 工具注册在 ToolRegistry,LLM 通过 FC 调用
+                # ReAct 多轮循环保证 LLM 可以: 调 nl2sql → 拿数据 → 继续分析 → 再调工具 → 最终回答
                 async for chunk in self._do_handle_chat_stream(session_id, prompt, lf_trace=trace, **kwargs):
                     yield chunk
+
                 # P0-LF: 在 with 块退出前主动 flush,把 trace 同步推上云端。
                 # 否则 SDK 默认 batch flush 可能 5-15s 才推一次,前端收到 [DONE]
                 # 立刻点 Langfuse 链接会 404 (trace not found) — 用户报告的"无效链接"。
@@ -270,6 +287,18 @@ class AgentOrchestrator:
                     budget=budget,
                     routed_skill_block=routed_skill_block,
                 )
+                # v3.0 关键修复: 把上一轮产生的 assistant(tool_call) + tool_result
+                # 直接追加到 messages 中,确保 LLM 能看到本轮工具调用结果
+                # (assemble_for_tool_continuation 从 DB 读取的历史可能缺少本轮数据)
+                if _last_turn_messages:
+                    messages.extend(_last_turn_messages)
+                    logger.info(
+                        f"会话 {session_id[:8]} 第 {current_turn} 轮追加上一轮消息 "
+                        f"{len(_last_turn_messages)} 条"
+                    )
+
+            # 每轮开始前清空上一轮的追加消息缓存
+            _last_turn_messages: List[Dict[str, Any]] = []
             
             # 5. 获取当前可用工具定义 (无状态传递)
             tools_def = registry.get_schemas()
@@ -549,6 +578,23 @@ class AgentOrchestrator:
 
                     # 统一记录观测结果，并实时回传给前端
                     for tc_id, fname, observation in results:
+                        # v3.1: 解析 [TRACE] 子步骤标记(A2A 工具如 data_analysis)
+                        # 嵌入式 trace: 工具在返回文本中嵌入 [TRACE]json[/TRACE],
+                        # orchestrator 解析后 yield 为 SSE trace 事件
+                        trace_markers = re.findall(r'\[TRACE\](.*?)\[/TRACE\]', observation, re.DOTALL)
+                        cleaned_observation = re.sub(r'\[TRACE\](.*?)\[/TRACE\]', '', observation, flags=re.DOTALL).strip()
+
+                        # yield 子步骤 trace 事件
+                        for trace_json_str in trace_markers:
+                            try:
+                                trace_data = json.loads(trace_json_str)
+                                yield f"data: {json.dumps({'trace': trace_data}, ensure_ascii=False)}\n\n"
+                            except Exception:
+                                pass  # 无效标记,跳过
+
+                        # 使用 cleaned_observation (不含trace标记) 作为最终观测结果
+                        observation = cleaned_observation if cleaned_observation else observation
+
                         # P0-1: tool 结果入 buffer
                         _pending_messages.append({
                             "role": "tool",
@@ -630,6 +676,24 @@ class AgentOrchestrator:
                         }, ensure_ascii=False),
                     })
 
+                    # v3.0 关键修复: 把本轮的 assistant(tool_call意图) + tool_result
+                    # 保存到 _last_turn_messages,下一轮组装上下文时直接追加,
+                    # 确保 LLM 能看到工具调用结果而不依赖中间 flush
+                    _last_turn_messages = []
+                    # assistant 消息(含 tool_calls 意图)
+                    _last_turn_messages.append({
+                        "role": "assistant",
+                        "content": assistant_text_accumulator or None,
+                        "tool_calls": current_tool_calls,
+                    })
+                    # tool_result 消息
+                    for tc_id, fname, observation in results:
+                        _last_turn_messages.append({
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "content": observation,
+                        })
+
                     continue
 
                 else:
@@ -642,6 +706,12 @@ class AgentOrchestrator:
                     if final_text.strip():
                         yield f"data: {json.dumps({'content': final_text}, ensure_ascii=False)}\n\n"
                         final_response_emitted = True
+                        # 把最终回答写入顶层 trace 的 output,让 Langfuse UI 显示回答
+                        if lf_trace and hasattr(lf_trace, 'update'):
+                            try:
+                                lf_trace.update(output={"answer": final_text[:2000]})
+                            except Exception:
+                                pass
                         # P0-1: 最终 assistant 入 buffer
                         _pending_messages.append({
                             "role": "assistant",
@@ -704,6 +774,18 @@ class AgentOrchestrator:
             except Exception as _bulk_err:
                 # 批量失败时不阻塞 SSE 收尾,记录到 trace 便于排障
                 logger.exception(f"P0-1 batch flush 失败: {_bulk_err}")
+
+        # P3: 一次性把本轮所有 ToolExecEvent 推 Kafka
+        # 放在 [DONE] 之前,确保 SSE 收尾与事件投递都完成才退出
+        try:
+            from backend.services.tools.registry_v2 import registry_v2
+            from backend.services.trace_aggregator import trace_aggregator
+            tool_events = registry_v2.drain_events()
+            if tool_events:
+                await trace_aggregator.publish_tool_events(tool_events)
+        except Exception as _e:
+            # P3 失败不阻塞 SSE 收尾,降级为 debug 日志
+            logger.debug(f"P3 publish_tool_events 失败(已吞): {_e}")
 
         # SSE 流结束标志
         yield "data: [DONE]\n\n"
