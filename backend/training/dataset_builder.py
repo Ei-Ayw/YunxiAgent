@@ -37,7 +37,14 @@ DDL_STATEMENTS = [
 
 
 _pending: List[FlywheelSample] = []
-_lock = asyncio.Lock()
+_lock: Optional[asyncio.Lock] = None  # P3.9: defer lock to first await to avoid "no running loop"
+
+
+def _get_lock() -> asyncio.Lock:
+    global _lock
+    if _lock is None:
+        _lock = asyncio.Lock()
+    return _lock
 
 
 async def ensure_table() -> None:
@@ -61,7 +68,7 @@ async def persist_sql_trace_sample(
         source="archive",
         trace_id=ev.trace_id,
     )
-    async with _lock:
+    async with _get_lock():
         _pending.append(sample)
     return len(_pending)
 
@@ -78,7 +85,7 @@ async def flush_pending_samples() -> Dict[str, int]:
     性能足够),失败时回滚到 _pending 头部。"""
     from backend.services.memory.database import db
 
-    async with _lock:
+    async with _get_lock():
         batch = _pending[: settings.FLYWHEEL_MIN_SAMPLES_BATCH]
         _pending[: len(batch)] = []
 
@@ -111,6 +118,6 @@ async def flush_pending_samples() -> Dict[str, int]:
         return {"flushed": len(rows)}
     except Exception as e:
         logger.warning(fmt_track("P4", f"flush 失败,回滚: {e}"))
-        async with _lock:
+        async with _get_lock():
             _pending[:0] = batch
         raise
