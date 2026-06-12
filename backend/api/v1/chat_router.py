@@ -129,6 +129,7 @@ async def chat_stream(
             chat_gen = orchestrator.handle_chat_stream(
                 session_id=payload.session_id,
                 prompt=payload.prompt,
+                user_id=current_user.id,
                 model=payload.model,
                 max_tokens=payload.max_tokens,
                 temperature=payload.temperature,

@@ -149,35 +149,33 @@ export const getUserProfile = async (userId) => {
 /* --- Auth 公开端点(无 token) --- */
 
 /**
- * 注册新用户并颁发 JWT。返回 { user_id, access_token, username, ... }
+ * 注册新用户并颁发 JWT。返回 { user_id, access_token, username, display_name, ... }
  * 公开端点, 不带 Authorization。
  */
-export const registerUser = async (username) => {
+export const registerUser = async (username, password, displayName = '') => {
+  const body = { username, password }
+  if (displayName) body.display_name = displayName
   const response = await fetch(`${API_BASE_URL}/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username }),
+    body: JSON.stringify(body),
   })
   checkStatus(response)
   return await response.json()
 }
 
 /**
- * 登录(简化版:凭 username 颁发 token)。返回 { user_id, access_token, ... }
+ * 登录:username + password 校验,正确则颁发 JWT。返回 { user_id, access_token, ... }
  * 公开端点, 不带 Authorization。
  */
-export const loginUser = async (username) => {
-  console.log('[agent.js] loginUser called, fetching:', `${API_BASE_URL}/auth/login`)
+export const loginUser = async (username, password) => {
   const response = await fetch(`${API_BASE_URL}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username }),
+    body: JSON.stringify({ username, password }),
   })
-  console.log('[agent.js] loginUser response status:', response.status)
   checkStatus(response)
-  const data = await response.json()
-  console.log('[agent.js] loginUser response data:', data)
-  return data
+  return await response.json()
 }
 
 /* --- 技能与 MCP 管理 --- */

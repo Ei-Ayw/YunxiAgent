@@ -34,9 +34,9 @@ const isJwtExpired = (token) => {
  */
 export const STORAGE_KEYS = {
   traceExpanded: 'yunxi_trace_expanded_v1',
-  // 当前登录用户的 username + avatar_path 缓存,刷新后用于恢复会话。
+  // 当前登录用户的 display_name + avatar_path 缓存,刷新后用于恢复会话。
   // 关键字段( token / userId) 走 agent.js 集中管理。
-  currentUsername: 'yunxi.current_username',
+  currentUsername: 'yunxi.current_display_name',
   currentAvatar: 'yunxi.current_avatar',
   // 当前选中的聊天会话 ID,刷新后恢复上次查看的会话。
   currentSessionId: 'yunxi.current_session_id',
@@ -94,16 +94,16 @@ export const useUserStore = defineStore('user', {
      * 登录: 调 /auth/login,拿 token + user_id, 持久化到 localStorage。
      * 不需要调 /user/list,本地装一个 currentUser stub 即可。
      */
-    async login(username) {
-      const auth = await loginUser(username)
+    async login(username, password) {
+      const auth = await loginUser(username, password)
       this._applyAuth(auth)
     },
 
     /**
      * 注册: 调 /auth/register,等同 login 的初始化。
      */
-    async register(username) {
-      const auth = await registerUser(username)
+    async register(username, password, displayName = '') {
+      const auth = await registerUser(username, password, displayName)
       this._applyAuth(auth)
     },
 
@@ -120,14 +120,15 @@ export const useUserStore = defineStore('user', {
         localStorage.setItem(AGENT_STORAGE_KEYS.userId, userId)
       }
       const username = auth.username || ''
-      localStorage.setItem(STORAGE_KEYS.currentUsername, username || '用户')
+      const displayName = auth.display_name || username || '用户'
+      localStorage.setItem(STORAGE_KEYS.currentUsername, displayName)
       const avatar = auth.avatar_path || ''
       if (avatar) {
         localStorage.setItem(STORAGE_KEYS.currentAvatar, avatar)
       }
       this.currentUser = {
         id: userId,
-        username: username || '用户',
+        username: displayName,
         avatar_path: avatar,
       }
     },

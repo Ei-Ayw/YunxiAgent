@@ -198,7 +198,12 @@ class AgentOrchestrator:
             metadata={"session.id": session_id[:8]},
         )
         try:
-            user_id = await self.memory.get_session_user_id(session_id)
+            # 优先用 chat_router 透传的 user_id;新 session 时 memory 里查不到,
+            # 此时不能 None 灌进 assembler.load(None) — 会 TypeError 报"NoneType is not iterable"。
+            user_id = kwargs.get("user_id") or await self.memory.get_session_user_id(session_id)
+            if not user_id:
+                # 兜底:用 session_id 当匿名标识(防止 user_memory.load(None) 崩)
+                user_id = f"anon:{session_id[:8]}"
             model = kwargs.get("model", settings.DEFAULT_MODEL)
             kwargs["model"] = model
             budget = create_budget_for_model(model)
@@ -760,8 +765,10 @@ class AgentOrchestrator:
 
         # P3: 一次性把本轮所有 ToolExecEvent 推 Kafka
         # 放在 [DONE] 之前,确保 SSE 收尾与事件投递都完成才退出
+        # 注意:registry_v2 已在模块顶部 (line 49) 导入,不要在本函数内 re-import,
+        # 否则 Python 会把 registry_v2 当作本函数局部变量,导致上方 run_tool 闭包
+        # 报 "free variable referenced before assignment in enclosing scope"。
         try:
-            from backend.services.tools.registry_v2 import registry_v2
             from backend.services.trace_aggregator import trace_aggregator
             tool_events = registry_v2.drain_events()
             if tool_events:

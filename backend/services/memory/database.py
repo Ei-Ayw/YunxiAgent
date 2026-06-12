@@ -120,11 +120,16 @@ class Database:
             """CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 username TEXT NOT NULL,
+                password_hash TEXT,
+                display_name TEXT,
                 avatar_path TEXT,
                 preferred_model TEXT,
                 api_key TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )""",
+            # 兼容已存在的库:加 password_hash / display_name 列(IF NOT EXISTS,PG 9.6+)
+            """ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT""",
+            """ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT""",
             # 兼容已存在的库:如果 api_key 列不存在则补上 (PG 9.6+ 支持 IF NOT EXISTS)
             """ALTER TABLE users ADD COLUMN IF NOT EXISTS api_key TEXT""",
             """CREATE TABLE IF NOT EXISTS sessions (
