@@ -50,3 +50,6 @@ langfuse*.md
 *-credentials.md
 
 logs/
+
+# 原始参考文档(docx)
+docs/面向百万级商品数据的低时延 Text-to-SQL 客服方案.docx
