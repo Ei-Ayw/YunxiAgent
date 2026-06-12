@@ -131,7 +131,7 @@ class MemoryManager:
         logger.info(f"会话 {session_id[:8]} 缓存未命中，回源加载...")
         # P0-5: SQL 层分页,大表加索引后扫表代价可接受
         rows = await db.fetch_all(
-            "SELECT role, content, tool_calls, tool_call_id, name, created_at FROM messages "
+            "SELECT id, role, content, tool_calls, tool_call_id, name, created_at FROM messages "
             "WHERE session_id = :sid ORDER BY id ASC LIMIT :lim OFFSET :off",
             {"sid": session_id, "lim": int(limit), "off": int(offset)}
         )
@@ -139,6 +139,8 @@ class MemoryManager:
         messages = []
         for row in rows:
             msg = {"role": row["role"], "content": row["content"]}
+            if row.get("id"):
+                msg["id"] = row["id"]
             if row.get("created_at"):
                 msg["created_at"] = row["created_at"].isoformat() if hasattr(row["created_at"], "isoformat") else str(row["created_at"])
             if row["tool_calls"]: msg["tool_calls"] = json.loads(row["tool_calls"])
@@ -385,9 +387,10 @@ class MemoryManager:
             })
 
         try:
-            # 2. 保证 session 行存在 (用真实 user_id,与现有路径一致)
-            assert user_id and user_id != "guest_user", "user_id must be real, not guest"
-            uid = user_id
+            # 2. 保证 session 行存在 (ON CONFLICT DO NOTHING,即使已存在也不报错)
+            # 不再 assert guest_user — session 行已经在 create_session 时写入,
+            # user_id 由 JWT 鉴权保证,极端情况 fallback guest_user 也能写。
+            uid = user_id or "guest_user"
             await db.execute(
                 "INSERT INTO sessions (id, user_id, title) "
                 "VALUES (:sid, :uid, '恢复的会话') "
@@ -396,10 +399,12 @@ class MemoryManager:
             )
 
             # 3. 一次 INSERT ... VALUES (...), (...), ... RETURNING id
+            # 关键修复: 用 db.execute_write_with_result() 确保事务提交,
+            # db.fetch_all() 只适合读操作,INSERT 走它会因缺少 session.begin() 而不提交。
             if len(rows) == 1:
                 # 单条走简单路径
                 r = rows[0]
-                inserted = await db.fetch_all(
+                inserted = await db.execute_write(
                     "INSERT INTO messages (session_id, role, content, tool_calls, tool_call_id, name) "
                     "VALUES (:sid, :role, :content, :tc, :tcid, :name) RETURNING id",
                     r,
@@ -418,7 +423,7 @@ class MemoryManager:
                     params[f"tc{i}"] = r["tc"]
                     params[f"tcid{i}"] = r["tcid"]
                     params[f"name{i}"] = r["name"]
-                inserted = await db.fetch_all(
+                inserted = await db.execute_write(
                     f"INSERT INTO messages (session_id, role, content, tool_calls, tool_call_id, name) "
                     f"VALUES {values_sql} RETURNING id",
                     params,
