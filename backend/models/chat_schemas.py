@@ -36,6 +36,7 @@ class SessionResponse(BaseModel):
 
 class MessageSchema(BaseModel):
     """消息项模型"""
+    id: Optional[int] = None
     role: str
     content: Optional[str]
     tool_calls: Optional[List[Dict[str, Any]]] = None
@@ -58,7 +59,7 @@ class FeedbackRequest(BaseModel):
     """用户对助手消息的反馈(👍/👎)"""
     rating: str = Field(..., description="up | down | 1-5", pattern=r"^(up|down|[1-5])$")
     trace_id: Optional[str] = Field(None, description="Langfuse trace_id,用于上报 score")
-    message_id: Optional[int] = Field(None, description="对应 messages 表 id")
+    message_id: Optional[str] = Field(None, description="对应消息 id(可为整数或客户端 UUID)")
     comment: Optional[str] = Field(None, max_length=1000)
 
 

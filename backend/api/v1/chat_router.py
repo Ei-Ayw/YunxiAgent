@@ -185,6 +185,33 @@ async def chat_stream(
     return StreamingResponse(sse_generator(), media_type="text/event-stream")
 
 
+@router.get(
+    "/session/{session_id}/feedback",
+    summary="获取会话的所有历史反馈记录",
+)
+async def get_session_feedback(
+    session_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """返回指定会话的全部反馈,前端用于恢复历史消息的 👍/👎 状态。"""
+    # owner 校验
+    try:
+        owner = await db.get_session_owner(session_id)
+    except Exception:
+        logger.exception("get_session_feedback: 读 owner 失败")
+        raise HTTPException(status_code=503, detail={"error": "服务暂时不可用"})
+    if owner is None:
+        raise HTTPException(status_code=404, detail={"error": "session 不存在"})
+    if owner != current_user.id:
+        raise HTTPException(status_code=403, detail={"error": "无权访问该 session"})
+    try:
+        rows = await db.get_session_feedback(session_id)
+        return rows
+    except Exception:
+        logger.exception("get_session_feedback: 查询失败")
+        raise HTTPException(status_code=500, detail={"error": "服务暂时不可用"})
+
+
 @router.post(
     "/session/{session_id}/feedback",
     response_model=FeedbackResponse,

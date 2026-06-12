@@ -536,6 +536,8 @@ def _wrap_compat(obj):
 @contextmanager
 def langfuse_trace(
     name: str,
+    input=None,
+    output=None,
     session_id: Optional[str] = None,
     user_id: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
@@ -575,6 +577,11 @@ def langfuse_trace(
             metadata=metadata or {},
             level=level,
         )
+        # input/output: 让顶层 trace 在 Langfuse UI 上显示用户问题和最终回答
+        if input is not None:
+            kwargs["input"] = input
+        if output is not None:
+            kwargs["output"] = output
         # deterministic trace_id(让同一 session 的多次请求能稳定关联)
         # 优先用 trace_seed,其次 turn_idx + session_id,最后回落到 session_id
         if trace_seed:
