@@ -30,8 +30,9 @@ const formatMs = (ms) => {
   return `${(n / 1000).toFixed(1)}s`
 }
 
-const STAGE_ORDER = ['reasoning_start', 'tool_call', 'tool_result', 'time_cost', 'reasoning_end']
+const STAGE_ORDER = ['reasoning_start', 'tool_call', 'understanding_start', 'understanding_done', 'insight_start', 'insight_done', 'tool_result', 'time_cost', 'reasoning_end']
 const TRACE_UI_STORAGE_KEY = STORAGE_KEYS.traceExpanded
+const SESSION_ID_STORAGE_KEY = STORAGE_KEYS.currentSessionId
 
 let messageKeySeed = 0
 const nextMessageKey = () => `msg_${Date.now()}_${messageKeySeed++}`
@@ -66,6 +67,22 @@ const persistTraceExpandedState = (state) => {
   try {
     localStorage.setItem(TRACE_UI_STORAGE_KEY, JSON.stringify(state || {}))
   } catch (_) {}
+}
+
+// 持久化当前会话 ID,刷新后恢复上次查看的会话
+const persistCurrentSessionId = (sessionId) => {
+  try {
+    if (sessionId) localStorage.setItem(SESSION_ID_STORAGE_KEY, sessionId)
+    else localStorage.removeItem(SESSION_ID_STORAGE_KEY)
+  } catch (_) {}
+}
+
+const restoreCurrentSessionId = () => {
+  try {
+    return localStorage.getItem(SESSION_ID_STORAGE_KEY) || null
+  } catch (_) {
+    return null
+  }
 }
 
 const sortTraceEventsByStage = (events) => {
@@ -222,17 +239,22 @@ const upsertTraceRound = (messages, traceData) => {
     return
   }
 
+  // Replace the row in-place to maintain reactivity
   const row = messages[existingIdx]
-  row.status = t.status || row.status
-  row.title = t.title || row.title
-  const eIdx = row.events.findIndex(s => s.stage === t.stage)
-  if (eIdx === -1) row.events.push(eventObj)
-  else row.events[eIdx] = eventObj
+  const updatedRow = { ...row }
+  updatedRow.status = t.status || row.status
+  updatedRow.title = t.title || row.title
+  const newEvents = [...row.events]
+  const eIdx = newEvents.findIndex(s => s.stage === t.stage)
+  if (eIdx === -1) newEvents.push(eventObj)
+  else newEvents[eIdx] = eventObj
 
-  row.events = sortTraceEventsByStage(row.events)
-  const timeCost = row.events.find(s => s.stage === 'time_cost')
-  const toolCall = row.events.find(s => s.stage === 'tool_call')
-  row.summary = `${toolCall?.summary || '无工具调用'}${timeCost?.summary ? ` | ${timeCost.summary}` : ''}`
+  updatedRow.events = sortTraceEventsByStage(newEvents)
+  const timeCost = updatedRow.events.find(s => s.stage === 'time_cost')
+  const toolCall = updatedRow.events.find(s => s.stage === 'tool_call')
+  updatedRow.summary = `${toolCall?.summary || '无工具调用'}${timeCost?.summary ? ` | ${timeCost.summary}` : ''}`
+
+  messages[existingIdx] = updatedRow
 }
 
 export const useChatStore = defineStore('chat', {
@@ -293,16 +315,19 @@ export const useChatStore = defineStore('chat', {
       const targetId = userId || uStore.currentUser?.id || 'guest_user'
       // P0-7 修复: 防重入判定修正 —— 空列表也会被强制刷新(避免 >= 0 永真)
       // 仅当已为该用户加载过且列表非空时才跳过
-      if (this.loadedForUser === targetId && this.sessionList.length > 0) return
+      if (this.loadedForUser === targetId && this.sessionList.length > 0) return true
       try {
-        const list = await listSessions(targetId)
+        const list = await listSessions()
         this.sessionList = list
         this.loadedForUser = targetId
-        // 如果有会话且未选中,默认选中第一个
+        // 优先恢复上次选中的会话(从 localStorage),否则取列表第一个
         if (list.length > 0 && !this.currentSessionId) {
-          await this.switchSession(list[0].id)
+          const savedId = restoreCurrentSessionId()
+          const target = savedId && list.find(s => s.id === savedId)
+          await this.switchSession(target ? target.id : list[0].id)
         } else if (list.length === 0) {
           this.currentSessionId = null
+          // P0-修复: 使用 immutable update 清空 sessions
           this.sessions = {}
         }
       } catch (error) {
@@ -315,9 +340,9 @@ export const useChatStore = defineStore('chat', {
     /**
      * 强制刷新会话列表(用于切用户/手动刷新)
      */
-    async refreshSessionList(userId) {
+    async refreshSessionList() {
       this.loadedForUser = ''
-      await this.loadSessionList(userId)
+      await this.loadSessionList()
     },
 
     /**
@@ -330,12 +355,14 @@ export const useChatStore = defineStore('chat', {
         this.currentRating = null
       }
       this.currentSessionId = sessionId
+      persistCurrentSessionId(sessionId)
       try {
         const messages = await getSessionMessages(sessionId)
-        this.sessions[sessionId] = rebuildHistoryMessages(messages)
+        this.sessions = { ...this.sessions, [sessionId]: rebuildHistoryMessages(messages) }
         // P0-C: 拉取历史 feedback 并合并到消息的 rating 字段(后端端点不存在时静默)
         await this.loadSessionFeedback(sessionId)
       } catch (error) {
+        console.error('[chatStore] switchSession: FAILED to load messages for', sessionId, error)
         this.setError('加载历史消息失败')
       }
     },
@@ -356,10 +383,13 @@ export const useChatStore = defineStore('chat', {
         }
         const arr = this.sessions[sessionId]
         if (!Array.isArray(arr)) return
-        for (const m of arr) {
+        const newArr = arr.map(m => {
           const fb = map[String(m.id)]
-          if (fb) m.rating = fb.rating
-        }
+          if (fb) return { ...m, rating: fb.rating }
+          return m
+        })
+        // P0-修复: 使用 immutable update 更新 sessions
+        this.sessions = { ...this.sessions, [sessionId]: newArr }
       } catch (_) {
         // 后端端点不存在或网络失败时静默
       }
@@ -371,7 +401,7 @@ export const useChatStore = defineStore('chat', {
     async initSession() {
       if (this.isInitialized) return
       const uStore = useUserStore()
-      const ok = await this.loadSessionList(uStore.currentUser?.id)
+      const ok = await this.loadSessionList()
       // P0-修复: 即便 list 失败也要尝试 newSession,保证 currentSessionId 不为 null。
       // 旧逻辑 sessionList.length === 0 才新建 — 401 时仍是 [] 但不新建,导致
       // sendMessage 拿不到 currentSessionId 或 sessions[id] 是 undefined。
@@ -382,7 +412,17 @@ export const useChatStore = defineStore('chat', {
     },
 
     async sendMessage(prompt) {
+      const trimmedPrompt = String(prompt || '').trim()
+      if (!trimmedPrompt) {
+        this.setError('消息内容不能为空')
+        return
+      }
       if (!this.currentSessionId) await this.initSession()
+      // P0-修复: initSession 后必须重新取 sessionId,极端情况下 newSession fallback 后可能仍无有效 ID
+      if (!this.currentSessionId) {
+        this.setError('无法创建或获取会话,请刷新页面重试')
+        return
+      }
       const sessionId = this.currentSessionId
       const uStore = useUserStore()
 
@@ -390,7 +430,7 @@ export const useChatStore = defineStore('chat', {
       // 上游 newSession 已经 fallback,但极端 race 下 (例如用户立刻连点)
       // 仍可能出现。空数组 push 是 no-op,不影响后续。
       if (!this.sessions[sessionId]) {
-        this.sessions[sessionId] = []
+        this.sessions = { ...this.sessions, [sessionId]: [] }
       }
 
       // P0-F5: AbortController 必须在任何 state mutation 之前创建,
@@ -403,12 +443,15 @@ export const useChatStore = defineStore('chat', {
 
       // P0-9: 用 crypto.randomUUID() 生成的 client_id 作为占位 id,避免并发冲突
       const tempId = generateClientId()
-      this.sessions[sessionId].push(withUiKey({
-        id: tempId,
-        client_id: tempId,
-        role: 'user',
-        content: prompt,
-      }))
+      this.sessions = {
+        ...this.sessions,
+        [sessionId]: [...this.sessions[sessionId], withUiKey({
+          id: tempId,
+          client_id: tempId,
+          role: 'user',
+          content: trimmedPrompt,
+        })]
+      }
       this.isLoading = true
       this.executionStatus = ''
       this.currentTraceId = ''
@@ -420,39 +463,52 @@ export const useChatStore = defineStore('chat', {
         if (assistantIndex === -1) {
           // P0-9: 占位 id 也用 UUID
           assistantClientId = generateClientId()
-          this.sessions[sessionId].push(withUiKey({
+          const newSessions = [...this.sessions[sessionId]]
+          newSessions.push(withUiKey({
             id: assistantClientId,
             client_id: assistantClientId,
             role: 'assistant',
             content: '',
           }))
-          assistantIndex = this.sessions[sessionId].length - 1
+          this.sessions = { ...this.sessions, [sessionId]: newSessions }
+          assistantIndex = newSessions.length - 1
         }
       }
 
       // P0-F5: AbortController 已在函数顶部创建,直接复用
       try {
-        await fetchAgentStream(sessionId, prompt, (type, data) => {
+        await fetchAgentStream(sessionId, trimmedPrompt, (type, data) => {
           if (type === 'text') {
             ensureAssistantPlaceholder()
             this.executionStatus = ''
-            this.sessions[sessionId][assistantIndex].content += data
+            const newSessions = [...this.sessions[sessionId]]
+            newSessions[assistantIndex] = {
+              ...newSessions[assistantIndex],
+              content: (newSessions[assistantIndex].content || '') + data
+            }
+            this.sessions = { ...this.sessions, [sessionId]: newSessions }
           }
           else if (type === 'status') {
             // status 仅更新执行态，不提前创建 assistant 占位，避免把后续 trace 挤到后面
             this.executionStatus = data
           }
           else if (type === 'tool_result') {
-            upsertTraceRound(this.sessions[sessionId], {
+            ensureAssistantPlaceholder()
+            const newSessions = [...this.sessions[sessionId]]
+            upsertTraceRound(newSessions, {
               round: Number(data.round || 0),
               stage: data.stage || 'tool_result',
               status: data.status || 'success',
               title: `第 ${Number(data.round || 0)} 轮推理`,
               content: `${data.name || 'tool'}: ${String(data.content || '').trim()}`,
             })
+            this.sessions = { ...this.sessions, [sessionId]: newSessions }
           }
           else if (type === 'trace') {
-            upsertTraceRound(this.sessions[sessionId], data)
+            ensureAssistantPlaceholder()
+            const newSessions = [...this.sessions[sessionId]]
+            upsertTraceRound(newSessions, data)
+            this.sessions = { ...this.sessions, [sessionId]: newSessions }
           }
           else if (type === 'metrics') {
             this.lastMetrics = data
@@ -463,7 +519,12 @@ export const useChatStore = defineStore('chat', {
             // 把本轮 trace_id 写回 assistant message,反馈时使用
             this.currentTraceId = data.trace_id || ''
             if (assistantIndex !== -1) {
-              this.sessions[sessionId][assistantIndex].trace_id = data.trace_id
+              const newSessions = [...this.sessions[sessionId]]
+              newSessions[assistantIndex] = {
+                ...newSessions[assistantIndex],
+                trace_id: data.trace_id
+              }
+              this.sessions = { ...this.sessions, [sessionId]: newSessions }
             }
           }
           else if (type === 'error') {
@@ -485,12 +546,15 @@ export const useChatStore = defineStore('chat', {
         if (assistantIndex !== -1) {
           const assistantMsg = this.sessions[sessionId][assistantIndex]
           if (assistantMsg && !assistantMsg.content?.trim()) {
-            this.sessions[sessionId].splice(assistantIndex, 1)
+            const newSessions = [...this.sessions[sessionId]]
+            newSessions.splice(assistantIndex, 1)
+            // P0-修复: 确保 splice 后重新赋值 sessions，保持响应式
+            this.sessions = { ...this.sessions, [sessionId]: newSessions }
           }
         }
 
         // 刷新列表（更新 updated_at 字样）
-        await this.loadSessionList(uStore.currentUser?.id)
+        await this.loadSessionList()
       }
     },
 
@@ -510,14 +574,16 @@ export const useChatStore = defineStore('chat', {
      * P0-8: 清空当前会话的所有消息(切用户时调用)
      */
     clearMessages() {
-      const sessionId = this.currentSessionId
-      if (sessionId && Array.isArray(this.sessions[sessionId])) {
-        this.sessions[sessionId] = []
-      }
+      this.sessions = {}
+      this.currentSessionId = null
+      persistCurrentSessionId(null)
       this.currentTraceId = ''
       this.currentRating = null
       this.executionStatus = ''
       this.isLoading = false
+      this.isInitialized = false
+      this.traceExpandedBySession = {}
+      persistTraceExpandedState({})
     },
 
     async rateLastReply(rating, opts = {}) {
@@ -526,7 +592,7 @@ export const useChatStore = defineStore('chat', {
       if (!sessionId) return
       const traceId = opts.traceId || this.currentTraceId
       if (!traceId) {
-        this.errorMessage = '本次对话没有 langfuse trace_id,无法上报反馈(可能 langfuse 未启用)'
+        this.setError('本次对话没有 langfuse trace_id,无法上报反馈(可能 langfuse 未启用)')
         return
       }
       try {
@@ -538,10 +604,10 @@ export const useChatStore = defineStore('chat', {
         })
         this.currentRating = rating
         if (res && res.score_uploaded === false) {
-          this.errorMessage = '反馈已记录,但 Langfuse 端未上报(可能未启用)'
+          this.setError('反馈已记录,但 Langfuse 端未上报(可能未启用)')
         }
       } catch (error) {
-        this.errorMessage = `反馈失败: ${error.message}`
+        this.setError(`反馈失败: ${error.message}`)
       }
     },
 
@@ -551,17 +617,19 @@ export const useChatStore = defineStore('chat', {
       this.currentRating = null
       const uStore = useUserStore()
       try {
-        const sessionId = await createSession(uStore.currentUser?.id)
+        const sessionId = await createSession()
         this.currentSessionId = sessionId
-        this.sessions[sessionId] = []
-        await this.loadSessionList(uStore.currentUser?.id)
+        persistCurrentSessionId(sessionId)
+        this.sessions = { ...this.sessions, [sessionId]: [] }
+        await this.loadSessionList()
       } catch (error) {
         // P0-修复: 后端失败(401 / 离线)时也保证 currentSessionId 不为 null。
         // 用客户端 UUID 作为离线会话占位,后续流式消息能正常 push,UI 不会崩。
         // 真实场景里后端恢复后用户刷新一次即可对齐。
         const fallbackId = `offline-${generateClientId()}`
         this.currentSessionId = fallbackId
-        this.sessions[fallbackId] = []
+        persistCurrentSessionId(fallbackId)
+        this.sessions = { ...this.sessions, [fallbackId]: [] }
         this.setError('创建新会话失败,已使用离线占位会话')
       }
     },
@@ -583,18 +651,25 @@ export const useChatStore = defineStore('chat', {
       const uStore = useUserStore()
       try {
         await deleteSession(sessionId)
-        if (this.currentSessionId === sessionId) {
-          this.currentSessionId = null
-        }
-        if (this.traceExpandedBySession[sessionId]) {
-          const { [sessionId]: _, ...rest } = this.traceExpandedBySession
-          this.traceExpandedBySession = rest
-          persistTraceExpandedState(rest)
-        }
-        await this.loadSessionList(uStore.currentUser?.id)
       } catch (error) {
         this.setError('删除失败')
+        return
       }
+      // 后端删除成功后,再清理本地状态
+      if (this.currentSessionId === sessionId) {
+        this.currentSessionId = null
+      }
+      // 清理会话缓存
+      if (this.sessions[sessionId]) {
+        const { [sessionId]: _, ...rest } = this.sessions
+        this.sessions = rest
+      }
+      if (this.traceExpandedBySession[sessionId]) {
+        const { [sessionId]: _, ...rest } = this.traceExpandedBySession
+        this.traceExpandedBySession = rest
+        persistTraceExpandedState(rest)
+      }
+      await this.refreshSessionList()
     }
   },
 })
