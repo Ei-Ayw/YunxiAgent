@@ -41,6 +41,12 @@ import {
 } from 'element-plus'
 // 只引入基础样式,组件样式由按需自动 tree-shake
 import 'element-plus/theme-chalk/base.css'
+// 按需引入: ElMessageBox / ElMessage 等命令式组件的样式不会自动注入,需手动引入
+import 'element-plus/theme-chalk/el-message-box.css'
+import 'element-plus/theme-chalk/el-message.css'
+import 'element-plus/theme-chalk/el-button.css'
+import 'element-plus/theme-chalk/el-input.css'
+import 'element-plus/theme-chalk/el-overlay.css'
 
 // 加载全局设计系统 (白色调)
 import './assets/styles/global.css'
@@ -92,10 +98,8 @@ window.addEventListener('yunxi:auth-401', async () => {
       await userStore.logout({ silent: true })
     }
   } catch (_) { /* ignore */ }
-  // 强制跳登录页(无论当前在哪)
+  // 强制跳登录页(无论当前在哪) —— 使用已导入的 router 实例,而非 useRouter()
   try {
-    const { useRouter } = await import('vue-router')
-    const router = useRouter()
     if (router.currentRoute.value.path !== '/login') {
       router.replace('/login')
     }

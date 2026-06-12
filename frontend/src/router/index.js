@@ -41,10 +41,18 @@ const router = createRouter({
 // 关键: main.js 已经 await userStore.init() 完毕,这里 useUserStore() 拿到的是
 // 真正已恢复的 currentUser,不会再有时序坑。
 router.beforeEach((to) => {
+  const u = useUserStore()
+  const isLoggedIn = !!u.currentUser
+
+  // 已登录用户访问 /login，重定向到首页
+  if (to.path === '/login' && isLoggedIn) {
+    return { path: '/' }
+  }
+
   const requiresAuth = to.matched.some((r) => r.meta?.requiresAuth)
   if (!requiresAuth) return true
-  const u = useUserStore()
-  if (!u.currentUser) {
+
+  if (!isLoggedIn) {
     return { path: '/login', query: { redirect: to.fullPath } }
   }
   return true
