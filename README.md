@@ -215,18 +215,8 @@ yunxiAgent/
 │   │   ├── memory/                   # 三层记忆 (database / session_cache / history_retriever / context_assembler)
 │   │   ├── llm_provider/             # zhipu_provider.py (实为 MiniMax 后端)
 │   │   ├── mcp/                      # MCP client + manager
-│   │   ├── tools/                    # 10 个内置 Agent 工具
-│   │   │   ├── sql_tools.py          # NL2SQL 核心(FC 调用入口)
-│   │   │   ├── analysis_tools.py     # 数据深度分析(两步 Agent 管线)
-│   │   │   ├── search_tools.py       # 智谱联网搜索
-│   │   │   ├── memory_tools.py       # 用户记忆读写
-│   │   │   ├── rag_tools.py          # 知识库 RAG
-│   │   │   ├── skill_tools.py        # 技能上下文管理
-│   │   │   ├── dev_tools.py          # 开发规范手册
-│   │   │   ├── system_tools.py       # 系统时间
-│   │   │   └── search_providers/     # 搜索 provider 抽象
-│   │   ├── nl2sql_engine.py          # NL2SQL 专用编排器(单轮模式)
-│   │   ├── schema_manager.py         # PG Schema 动态推断 + Redis 缓存
+│   │   ├── tools/                    # 11 个内置 Agent 工具 (registry_v2 / search / memory / rag / skill / system / dev / circuit_breaker / retry / execution_record / search_providers)
+│   │   ├── text2sql/                 # Text-to-SQL 子系统(P6-P12 交付) — 见下文"NL2SQL 子系统"
 │   │   ├── sql_executor.py           # 安全只读 SQL 执行器(DML/DDL 黑名单)
 │   │   ├── agent_orchestrator.py     # ReAct 主循环
 │   │   ├── skill_manager.py
