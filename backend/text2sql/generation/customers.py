@@ -83,10 +83,11 @@ class CustomerGenerator:
         prov, city = self._PROVINCES[int(self.rng.integers(0, len(_PROVINCES)))]
         return {"province": prov, "city": city}
 
-    def _registration_date(self) -> str:
+    def _registration_date(self):
+        # P9 修复:返 date 对象(非 str),asyncpg 才能直接绑定到 date 列
         base = date(2024, 1, 1)
         d = base + timedelta(days=int(self.rng.integers(0, 880)))
-        return d.isoformat()
+        return d
 
     def generate(
         self,

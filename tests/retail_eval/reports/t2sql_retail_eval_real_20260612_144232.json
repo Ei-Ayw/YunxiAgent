@@ -1,0 +1,78 @@
+{
+  "scale": "demo",
+  "model": "template",
+  "domain": "retail",
+  "dry": false,
+  "n": 300,
+  "execution_accuracy": 1.0,
+  "valid_sql_rate": 1.0,
+  "first_byte_ms_p50": 2,
+  "first_byte_ms_p95": 6,
+  "total_ms_p50": 3,
+  "total_ms_p95": 7,
+  "low_confidence_rate": 0.0,
+  "safety_violations": 0,
+  "per_template": {
+    "retail_query_price": {
+      "n": 30,
+      "valid": 30,
+      "match": 30,
+      "executed": 30
+    },
+    "retail_query_inventory": {
+      "n": 30,
+      "valid": 30,
+      "match": 30,
+      "executed": 30
+    },
+    "retail_top_k_sales": {
+      "n": 30,
+      "valid": 30,
+      "match": 30,
+      "executed": 30
+    },
+    "retail_top_k_cheap": {
+      "n": 30,
+      "valid": 30,
+      "match": 30,
+      "executed": 30
+    },
+    "retail_low_stock": {
+      "n": 30,
+      "valid": 30,
+      "match": 30,
+      "executed": 30
+    },
+    "retail_recent_products": {
+      "n": 30,
+      "valid": 30,
+      "match": 30,
+      "executed": 30
+    },
+    "retail_new_customers": {
+      "n": 30,
+      "valid": 30,
+      "match": 30,
+      "executed": 30
+    },
+    "retail_top_aov": {
+      "n": 30,
+      "valid": 30,
+      "match": 30,
+      "executed": 30
+    },
+    "retail_brand_compare": {
+      "n": 30,
+      "valid": 30,
+      "match": 30,
+      "executed": 30
+    },
+    "retail_price_range": {
+      "n": 30,
+      "valid": 30,
+      "match": 30,
+      "executed": 30
+    }
+  },
+  "failures": []
+}

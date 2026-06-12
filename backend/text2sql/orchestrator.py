@@ -18,6 +18,7 @@ Py3.9 兼容:全 Optional[X]
 """
 from __future__ import annotations
 
+import re
 import time
 from enum import Enum
 from typing import Any, Dict, List, Optional
@@ -44,6 +45,7 @@ from backend.text2sql.inference import (
     get_generator,
     SqlExtractor,
     MockGenerator,
+    RuleBasedGenerator,
 )
 from backend.text2sql.intent.render import TemplateRenderer
 from backend.text2sql.intent.router import IntentRouter, RoutingResult
@@ -176,14 +178,18 @@ class QueryOrchestrator:
         self.metrics = t2sql_metrics
         # generator 工厂
         self._generator = generator  # may be None, lazy init
+        # P9-4: 多轮 session 上下文缓存 — key=session_id, value=last (channel, k, model, brand, ...)
+        # 进程内 dict,重启即丢(可后续接 Redis);仅供 demo / 短会话使用
+        self._session_context: Dict[str, Dict[str, Any]] = {}
 
     def _get_generator(self):
         if self._generator is None:
             try:
                 self._generator = get_generator()
             except Exception as e:
-                logger.warning(f"Orchestrator: get_generator 失败,降级 Mock: {e}")
-                self._generator = MockGenerator(fixed_sql="SELECT 1")
+                logger.warning(f"Orchestrator: get_generator 失败,降级 RuleBased: {e}")
+                # P9-2 修复:不再降级 Mock(返 SELECT 1 无意义),改用 RuleBased(走通用模板)
+                self._generator = RuleBasedGenerator()
         return self._generator
 
     # ==================================================================
@@ -196,6 +202,7 @@ class QueryOrchestrator:
         request_id: str,
         user_id: str,
         session_id: Optional[str] = None,
+        domain: str = "general",
     ) -> QueryOrchestratorResult:
         """
         主入口 — 串行走完 7 步链路。
@@ -207,6 +214,11 @@ class QueryOrchestrator:
             state=State.RECEIVED.value,
             original_question=question,
         )
+
+        # P9-4 多轮 session 上下文:检测"再来 N 个" / "更便宜的"等短问,从上次 query 继承 slots
+        question, carry_over = self._apply_carry_over(question, session_id, domain)
+        if carry_over:
+            result.matched_entities = [{"carry_over": carry_over}]
 
         # Stage 1: RECEIVED → NORMALIZED
         t0 = time.perf_counter()
@@ -220,7 +232,16 @@ class QueryOrchestrator:
         query_context: Optional[QueryContext] = None
         if self.context_builder is not None:
             try:
-                query_context = await self.context_builder.build(normalized)
+                query_context = await self.context_builder.build(normalized, domain=domain)
+                # P13: 零售域 patch — 注入 retail 域对象(vocab/semantics/templates)
+                # review #8:统一改用 is_retail_domain,_VALID_DOMAINS 真成为单一可信清单
+                from backend.text2sql.domains.retail.patch import is_retail_domain
+                if is_retail_domain(domain) and query_context is not None:
+                    try:
+                        from backend.text2sql.domains.retail.patch import apply_retail_overrides
+                        query_context = apply_retail_overrides(query_context)
+                    except Exception as e:
+                        logger.warning(f"Orchestrator: apply_retail_overrides 失败(降级 general): {e}")
                 result.state = State.GRAPH_PLANNED.value
                 if query_context.matched_entities:
                     result.matched_entities = [
@@ -264,7 +285,23 @@ class QueryOrchestrator:
                 await self._on_finish(result, request_id, user_id, session_id)
                 return result
         else:
-            # mock: no graph
+            # 无 context_builder 时,retail 域仍需要最小 QueryContext(让 _try_retail_template 能挂载 retail_templates)
+            # review #8:统一改用 is_retail_domain
+            from backend.text2sql.domains.retail.patch import is_retail_domain
+            if is_retail_domain(domain) and query_context is None:
+                from backend.text2sql.retrieval.context import QueryContext
+                from backend.text2sql.domains.retail.patch import apply_retail_overrides
+                try:
+                    query_context = QueryContext(
+                        original_question=normalized,
+                        normalized_question=normalized,
+                        domain="retail",
+                    )
+                    query_context = apply_retail_overrides(query_context)
+                    logger.info("Orchestrator: retail 域构建最小 QueryContext (无 context_builder 降级)")
+                except Exception as e:
+                    logger.warning(f"Orchestrator: 最小 retail context 构造失败: {e}")
+                    query_context = None
             result.state = State.GRAPH_PLANNED.value
         latency["graph_ms"] = round((time.perf_counter() - t0) * 1000, 2)
 
@@ -467,6 +504,114 @@ class QueryOrchestrator:
         s = " ".join(s.split())
         return s
 
+    # ==================================================================
+    # P9-4: 多轮 session 上下文
+    # ==================================================================
+
+    # 短问 → 携带模板(pattern, 上一轮的 slots 合并)
+    _SHORT_FOLLOWUP_PATTERNS = [
+        # "再来 5 个" / "再来 5 款" → 用 last.k=5,继承 category/time_phrase
+        (re.compile(r"^再来\s*(\d+)\s*(?:个|款|名|件|台)?(?:商品)?$"), "carry_k"),
+        # "再来" 无数字 → 用 last.k 或默认 5
+        (re.compile(r"^再来(?:一些|几个)?$"), "carry_k_default"),
+        # "更便宜的" → 翻转 ORDER BY 方向
+        (re.compile(r"^(?:更|再)便宜(?:点|的|一些)?$"), "flip_to_asc"),
+        # "更贵的"
+        (re.compile(r"^(?:更|再)贵(?:点|的|一些)?$"), "flip_to_desc"),
+        # "更热销" → 仍 top_k_sales
+        (re.compile(r"^更(?:热|畅)销(?:的|一些)?$"), "keep"),
+    ]
+
+    def _apply_carry_over(
+        self, question: str, session_id: Optional[str], domain: str
+    ) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """
+        多轮 session 上下文:检测"再来 5 个"等短问,继承上次的 slots。
+
+        Returns: (rewritten_question, carry_over_dict or None)
+        """
+        if not session_id:
+            return question, None
+        # review #8:统一改用 is_retail_domain
+        from backend.text2sql.domains.retail.patch import is_retail_domain
+        if not is_retail_domain(domain):
+            return question, None
+        last = self._session_context.get(session_id)
+        if not last:
+            return question, None
+        q = question.strip()
+        for pat, action in self._SHORT_FOLLOWUP_PATTERNS:
+            m = pat.match(q)
+            if not m:
+                continue
+            # 拼出一个完整的 question 让 retail 模板能再次命中
+            if action == "carry_k":
+                k = int(m.group(1))
+                last_k = last.get("k", k)
+                last_cat = last.get("category", "")
+                last_time = last.get("time_phrase", "最近一个月")
+                # 拼成"销量最高的 N 款 类别"形式
+                intent_kind = last.get("intent", "top_sales")
+                if intent_kind == "top_sales":
+                    rewritten = f"最近{last_time}销量最高的{k}款{last_cat}".replace("款 ", "款").strip()
+                elif intent_kind == "top_cheap":
+                    rewritten = f"最便宜的{k}款{last_cat}".strip()
+                elif intent_kind == "top_expensive":
+                    rewritten = f"最贵的{k}款{last_cat}".strip()
+                else:
+                    rewritten = f"{last_time}销量最高的{k}款{last_cat}".strip()
+                return rewritten, {"action": "carry_k", "k": k, "from": last}
+            elif action == "carry_k_default":
+                k = last.get("k", 5)
+                last_cat = last.get("category", "")
+                intent_kind = last.get("intent", "top_sales")
+                if intent_kind == "top_cheap":
+                    rewritten = f"最便宜的{k}款{last_cat}".strip()
+                else:
+                    rewritten = f"销量最高的{k}款{last_cat}".strip()
+                return rewritten, {"action": "carry_k_default", "k": k, "from": last}
+            elif action == "flip_to_asc":
+                rewritten = f"最便宜的{last.get('k', 5)}款{last.get('category', '')}".strip()
+                return rewritten, {"action": "flip_asc", "k": last.get('k', 5)}
+            elif action == "flip_to_desc":
+                rewritten = f"最贵的{last.get('k', 5)}款{last.get('category', '')}".strip()
+                return rewritten, {"action": "flip_desc", "k": last.get('k', 5)}
+        return question, None
+
+    def _save_session_context(
+        self, session_id: Optional[str], result: QueryOrchestratorResult
+    ) -> None:
+        """把本次 query 的关键 slots 存到 _session_context,供下次 carry-over 用。"""
+        if not session_id:
+            return
+        if result.channel != "retail_template":
+            return
+        # 推断 intent 类别(top_sales / top_cheap / top_expensive / inventory / price)
+        sql = (result.generated_sql or "").lower()
+        ctx: Dict[str, Any] = {"ts": time.time()}
+        if "sold_qty" in sql and "order by sold_qty" in sql:
+            ctx["intent"] = "top_sales"
+        elif "order by p.sale_price asc" in sql:
+            ctx["intent"] = "top_cheap"
+        elif "order by p.sale_price desc" in sql:
+            ctx["intent"] = "top_expensive"
+        elif "available_qty" in sql or "inventory" in sql:
+            ctx["intent"] = "inventory"
+        elif "sale_price" in sql:
+            ctx["intent"] = "price"
+        # 从 matched_entities 抽 category / k
+        for e in (result.matched_entities or []):
+            if isinstance(e, dict):
+                if e.get("carry_over"):
+                    continue
+                if "category" in e:
+                    ctx["category"] = e["category"]
+                if "k" in e:
+                    ctx["k"] = int(e["k"])
+                if "time_phrase" in e:
+                    ctx["time_phrase"] = e["time_phrase"]
+        self._session_context[session_id] = ctx
+
     async def _generate_sql(
         self,
         question: str,
@@ -477,6 +622,11 @@ class QueryOrchestrator:
         意图路由 + SQL 生成。
         Returns: (sql, channel, routing_result)
         """
+        # 0) P13 retail 域: 先看 retail 模板(直接调 match_template, 不走通用 IntentRouter)
+        retail_routing = self._try_retail_template(question, query_context)
+        if retail_routing is not None:
+            return retail_routing
+
         # 1) 路由
         routing: Optional[RoutingResult] = None
         if query_context is not None:
@@ -529,11 +679,15 @@ class QueryOrchestrator:
     ) -> tuple:
         """
         SqlGlotValidator + ExplainChecker。
-        模板通道不跑 EXPLAIN(模板 SQL 已可信;但本期为了安全也跑一次,cap 50ms)
+        模板通道(retail_template / template)跳过 EXPLAIN — 模板 SQL 已预审核,
+        避免 plan_nested 等启发式误伤合法多表 JOIN。
         """
         validation = self.validator.validate(sql)
         if not validation.valid:
             return validation, ExplainResult(acceptable=False, reject_reason=validation.error_type or "rejected")
+        if channel in ("retail_template", "template"):
+            # 模板通道:EXPLAIN 跳过,标记为可接受
+            return validation, ExplainResult(acceptable=True, plan_summary="template_skip_explain")
         explain = await self.explain_checker.check(validation.sanitized_sql)
         return validation, explain
 
@@ -568,6 +722,47 @@ class QueryOrchestrator:
         from backend.text2sql.intent.router import RoutingResult
         return RoutingResult(channel="model", reason="no_routing")
 
+    def _try_retail_template(
+        self, question: str, query_context: Optional[QueryContext]
+    ) -> Optional[tuple]:
+        """
+        P13 retail 域: 直接调 domains/retail.templates.match_template。
+        命中 → 渲染 SQL, 走 channel="template" + retail 路径 (调 T6 patch 注入的对象)。
+        不命中或 ctx 不带 retail 增强 → 返回 None (降级到通用 IntentRouter)。
+        """
+        if query_context is None:
+            return None
+        # review #8:统一改用 is_retail_domain
+        from backend.text2sql.domains.retail.patch import is_retail_domain
+        if not is_retail_domain(getattr(query_context, "domain", None)):
+            return None
+        retail_templates_mod = getattr(query_context, "retail_templates", None)
+        if retail_templates_mod is None:
+            return None
+        try:
+            match_template = getattr(retail_templates_mod, "match_template", None)
+            render_to_sql = getattr(retail_templates_mod, "render_to_sql", None)
+            extract_slots = getattr(retail_templates_mod, "extract_slots", None)
+            if match_template is None or render_to_sql is None:
+                return None
+            tpl = match_template(question)
+            if tpl is None:
+                return None
+            slots = extract_slots(question) if extract_slots else {}
+            sql_str, params = render_to_sql(tpl, slots=slots)
+            # review #4/#7:统一改用共享 helper,避免 3 处实现漂移
+            from backend.text2sql.sql_utils import literalize_params
+            final = literalize_params(sql_str, params or {})
+            from backend.text2sql.intent.router import RoutingResult
+            return final, "retail_template", RoutingResult(
+                channel="template",
+                reason=f"retail:{tpl.intent_code}",
+                candidate_intents=[tpl.intent_code],
+            )
+        except Exception as e:
+            logger.warning(f"Orchestrator: retail 模板匹配失败(降级 model): {e}")
+            return None
+
     # ==================================================================
     # 收尾
     # ==================================================================
@@ -579,9 +774,14 @@ class QueryOrchestrator:
         user_id: str,
         session_id: Optional[str],
     ) -> None:
-        """落 log + Kafka — 失败不致命(各自 swallow)。"""
+        """落 log + Kafka + P9-4 session 缓存 — 失败不致命(各自 swallow)。"""
         try:
             await self.query_logger.log(result, request_id, user_id, session_id)
+        except Exception:
+            pass
+        # P9-4: 保存本次 query 的关键 slot 给下次 carry-over
+        try:
+            self._save_session_context(session_id, result)
         except Exception:
             pass
         try:

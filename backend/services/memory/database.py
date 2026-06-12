@@ -88,18 +88,28 @@ class Database:
         async with self.session_factory() as session:
             async with session.begin():
                 result = await session.execute(text(sql), params)
+                if not result.returns_rows:
+                    return []
                 return [dict(row) for row in result.mappings()]
 
     async def fetch_all(self, sql: str, params: dict = {}) -> List[Dict[str, Any]]:
-        """查询多行(只用于 SELECT,写操作请用 execute 或 execute_write)"""
-        async with self.session_factory() as session:
-            result = await session.execute(text(sql), params)
+        """查询多行(只用于 SELECT,写操作请用 execute 或 execute_write)
+
+        P0-9 性能优化:改用 engine.connect() 直连,绕开 session 的 connection 复用竞态
+        (asyncpg connection 单线程,SQLAlchemy session_factory() 复用的 conn 会被并发
+        coroutine 撞到 'another operation in progress')。
+        """
+        async with self.engine.connect() as conn:
+            result = await conn.execute(text(sql), params)
             return [dict(row) for row in result.mappings()]
 
     async def fetch_one(self, sql: str, params: dict = {}) -> Optional[Dict[str, Any]]:
-        """查询单行"""
-        async with self.session_factory() as session:
-            result = await session.execute(text(sql), params)
+        """查询单行
+
+        P0-9 性能优化:同 fetch_all,改用 engine.connect()。
+        """
+        async with self.engine.connect() as conn:
+            result = await conn.execute(text(sql), params)
             row = result.mappings().first()
             return dict(row) if row else None
 

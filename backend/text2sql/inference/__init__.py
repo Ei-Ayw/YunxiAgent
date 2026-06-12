@@ -16,11 +16,13 @@ from backend.text2sql.inference.mlx_backend import (
     get_generator,
     mlx_generator,
 )
+from backend.text2sql.inference.rule_based_generator import RuleBasedGenerator
 from backend.text2sql.inference.sql_extractor import SqlExtractor
 
 __all__ = [
     "MLXGenerator",
     "MockGenerator",
+    "RuleBasedGenerator",
     "Text2SqlBackend",
     "get_generator",
     "mlx_generator",

@@ -301,3 +301,8 @@ def category_name(cat_id: int) -> str:
         if c.category_id == cat_id:
             return c.name
     return "其他"
+
+
+# ============== 零售域时间锚点(供 P13 retail 域使用) ==============
+RETAIL_TIME_ANCHOR_ISO: str = "2026-06-12"
+RETAIL_LIST_AT_RANGE_DAYS: int = 1825  # 过去 5 年
