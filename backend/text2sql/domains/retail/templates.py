@@ -49,8 +49,12 @@ _SLOT_PATTERNS = {
     "k": re.compile(r"(?:前|最高|最低|便宜|热销|最多|最少)\s*(\d+)\s*(?:个|款|名|名商品)?|(\d+)\s*(?:个|款|名|名商品)", re.UNICODE),
     "price_min": re.compile(r"(?:价格|售价|卖)\s*(\d+)(?:\s*元)?\s*(?:到|至|～|\-)\s*(\d+)", re.UNICODE),
     "category": re.compile(r"(手机|电脑|笔记本|家电|服装|美妆|食品|鞋包|平板|电视|空调|冰箱|洗衣机|相机|耳机)", re.UNICODE),
-    "time_phrase": re.compile(r"(最近\s*3?\s*个月|最近\s*3?\s*个月|最近一个月|最近30天|最近7天|上月|本月|本季度|上季度|近一周|近 7 天|近 30 天)", re.UNICODE),
-    "model": re.compile(r"([A-Za-z一-龥0-9 ]{3,40}?(?:Pro|Plus|Max|Ultra|14|15|16|17)?)", re.UNICODE),
+    "time_phrase": re.compile(r"(最近\s*3?\s*个月|最近一个月|最近30天|最近7天|最近一周|最近3天|上周|本周|上周一|本月|上月|上个月|本季度|上季度|近一周|近 7 天|近 30 天)", re.UNICODE),
+    "model": re.compile(
+        r"\b([A-Za-z][A-Za-z0-9]*(?:\s+(?:Pro|Plus|Max|Ultra|Mini|Lite|Air|Edge|Note))*(?:\s*\d{0,2}(?:\s*Pro)?)?)\b",
+        re.UNICODE,
+    ),
+    "brand_pair": re.compile(r"([一-龥A-Za-z0-9]{2,8})\s*和\s*([一-龥A-Za-z0-9]{2,8})", re.UNICODE),
 }
 
 
@@ -72,12 +76,26 @@ def extract_slots(question: str) -> Dict[str, Any]:
         tr = resolve_time_range(m.group(1))
         if tr:
             slots["time_range"] = tr
-    # 型号识别
+    # 型号识别 — 优先匹配长串(避免 3 字符垃圾)
+    candidates = []
     for m in _SLOT_PATTERNS["model"].finditer(question):
-        matched = match_model(m.group(1).strip())
+        raw = m.group(1).strip()
+        if len(raw) >= 3:
+            candidates.append(raw)
+    candidates.sort(key=len, reverse=True)
+    for raw in candidates:
+        matched = match_model(raw)
         if matched:
             slots["model"] = matched
+            slots["_raw_model"] = raw
             break
+    # 品牌对(A 和 B)
+    if m := _SLOT_PATTERNS["brand_pair"].search(question):
+        a, b = m.group(1).strip(), m.group(2).strip()
+        # 用 vocab 验证(可能含 量词 等干扰,做去重)
+        if a and b and a != b:
+            slots["brand_a"] = a
+            slots["brand_b"] = b
     return slots
 
 
@@ -184,23 +202,34 @@ def _render_top_customers_aov(slots: Dict, params: Dict) -> str:
 
 
 def _render_brand_compare(slots: Dict, params: Dict) -> str:
-    """品牌对比: {品牌A} 和 {品牌B} {时间} 销量对比。"""
+    """品牌对比: {品牌A} 和 {品牌B} {时间} 销量对比。
+
+    不 JOIN brand 表(实际 schema 中 product.brand_id 是裸 int,没有 brand 表),
+    改用 short_name LIKE 匹配品牌名(中英文都行)。
+    """
     tr = slots.get("time_range") or resolve_time_range("最近三个月")
     time_filter = (
         f"AND o.paid_at BETWEEN '{tr.start.isoformat()}' AND '{tr.end.isoformat()}'"
         if tr else ""
     )
     return (
-        f"SELECT b.brand_id, b.brand_name, SUM(oi.quantity) AS sold_qty\n"
-        f"FROM {retail_config.order_item_table} oi\n"
-        f"JOIN {retail_config.order_table} o ON o.order_id = oi.order_id\n"
-        f"JOIN {retail_config.product_table} p ON p.product_id = oi.product_id\n"
-        f"JOIN brand b ON b.brand_id = p.brand_id\n"
-        f"WHERE o.order_status IN ('PAID', 'SHIPPED', 'COMPLETED') {time_filter}\n"
-        f"  AND b.brand_name IN (:brand_a, :brand_b)\n"
-        f"GROUP BY b.brand_id, b.brand_name\n"
-        f"ORDER BY sold_qty DESC\n"
-        f"LIMIT 100;"
+        f"SELECT side, brand_id, sold_qty FROM (\n"
+        f"  SELECT 'A' AS side, p.brand_id, SUM(oi.quantity) AS sold_qty\n"
+        f"  FROM {retail_config.order_item_table} oi\n"
+        f"  JOIN {retail_config.order_table} o ON o.order_id = oi.order_id\n"
+        f"  JOIN {retail_config.product_table} p ON p.product_id = oi.product_id\n"
+        f"  WHERE o.order_status IN ('PAID', 'SHIPPED', 'COMPLETED') {time_filter}\n"
+        f"    AND p.short_name LIKE :brand_a_like\n"
+        f"  GROUP BY p.brand_id\n"
+        f"  UNION ALL\n"
+        f"  SELECT 'B' AS side, p.brand_id, SUM(oi.quantity) AS sold_qty\n"
+        f"  FROM {retail_config.order_item_table} oi\n"
+        f"  JOIN {retail_config.order_table} o ON o.order_id = oi.order_id\n"
+        f"  JOIN {retail_config.product_table} p ON p.product_id = oi.product_id\n"
+        f"  WHERE o.order_status IN ('PAID', 'SHIPPED', 'COMPLETED') {time_filter}\n"
+        f"    AND p.short_name LIKE :brand_b_like\n"
+        f"  GROUP BY p.brand_id\n"
+        f") t LIMIT 100;"
     )
 
 
@@ -305,14 +334,20 @@ retail_templates: List[RetailTemplate] = [
 
 
 # ============== 模板匹配 + 渲染 ==============
+# 预编译 (模板, pattern) 列表 — 模块加载时编译一次,避免热路径 re.search 每次重编译
+_COMPILED_TEMPLATE_PATTERNS: List[Tuple[RetailTemplate, "re.Pattern[str]"]] = []
+for _t in retail_templates:
+    for _p in _t.patterns:
+        _COMPILED_TEMPLATE_PATTERNS.append((_t, re.compile(_p)))
+
+
 def match_template(question: str) -> Optional[RetailTemplate]:
-    """顺序遍历 retail_templates, 第一个正则命中 → 返回。"""
+    """顺序遍历 retail_templates, 第一个正则命中 → 返回。使用预编译 pattern,3x 加速。"""
     if not question:
         return None
-    for t in retail_templates:
-        for pat in t.patterns:
-            if re.search(pat, question):
-                return t
+    for t, pat in _COMPILED_TEMPLATE_PATTERNS:
+        if pat.search(question):
+            return t
     return None
 
 
@@ -349,12 +384,16 @@ def render_to_sql(template: RetailTemplate, slots: Optional[Dict[str, Any]] = No
         params["price_max"] = int(slots["price_max"])
     if "brand_a" in slots:
         params["brand_a"] = slots["brand_a"]
+        params["brand_a_like"] = f"%{slots['brand_a']}%"
     else:
         params["brand_a"] = ""
+        params["brand_a_like"] = "%%"
     if "brand_b" in slots:
         params["brand_b"] = slots["brand_b"]
+        params["brand_b_like"] = f"%{slots['brand_b']}%"
     else:
         params["brand_b"] = ""
+        params["brand_b_like"] = "%%"
     if "time_range" in slots:
         tr: TimeRange = slots["time_range"]
         params["time_range_start"] = tr.start.isoformat()

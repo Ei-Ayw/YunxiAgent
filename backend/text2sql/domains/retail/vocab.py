@@ -101,8 +101,21 @@ def lookup_brand(name: str) -> Optional[str]:
 
 
 def alias_brand(name: str) -> Optional[str]:
-    """品牌别名归一化:支持中英文、大小写、无别名 → None。"""
-    return _BRAND_ALIASES.get(name)
+    """品牌别名归一化:支持中英文、大小写、无别名 → None。
+
+    P9 鲁棒性:大小写不敏感 — `iphone`/`IPHONE`/`iPhone` 都映射到 苹果。
+    """
+    if not name:
+        return None
+    # 精确匹配优先
+    if name in _BRAND_ALIASES:
+        return _BRAND_ALIASES[name]
+    # 大小写归一化(latin 字符)
+    lowered = name.lower()
+    for k, v in _BRAND_ALIASES.items():
+        if k.lower() == lowered:
+            return v
+    return None
 
 
 # ============== 公开 API:型号 ==============
