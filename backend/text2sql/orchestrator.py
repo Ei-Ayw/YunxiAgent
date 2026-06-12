@@ -196,6 +196,7 @@ class QueryOrchestrator:
         request_id: str,
         user_id: str,
         session_id: Optional[str] = None,
+        domain: str = "general",
     ) -> QueryOrchestratorResult:
         """
         主入口 — 串行走完 7 步链路。
@@ -220,7 +221,14 @@ class QueryOrchestrator:
         query_context: Optional[QueryContext] = None
         if self.context_builder is not None:
             try:
-                query_context = await self.context_builder.build(normalized)
+                query_context = await self.context_builder.build(normalized, domain=domain)
+                # P13: 零售域 patch — 注入 retail 域对象(vocab/semantics/templates)
+                if domain == "retail" and query_context is not None:
+                    try:
+                        from backend.text2sql.domains.retail.patch import apply_retail_overrides
+                        query_context = apply_retail_overrides(query_context)
+                    except Exception as e:
+                        logger.warning(f"Orchestrator: apply_retail_overrides 失败(降级 general): {e}")
                 result.state = State.GRAPH_PLANNED.value
                 if query_context.matched_entities:
                     result.matched_entities = [

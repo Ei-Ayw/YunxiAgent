@@ -60,7 +60,8 @@ class QueryContext(BaseModel):
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
     original_question: str
-    normalized_question: str
+    normalized_question: str = ""
+    domain: str = "general"  # P13: 域路由("general" / "retail")
     retrieved_nodes: List[RetrievedNode] = Field(default_factory=list)
     subgraph: Optional[Subgraph] = None
     join_path: Optional[JoinPath] = None
@@ -100,6 +101,7 @@ class QueryContextBuilder:
         max_nodes: int = 50,
         hops: int = 2,
         cached_query_embedding: Optional[List[float]] = None,
+        domain: str = "general",
     ) -> QueryContext:
         """
         构建 QueryContext。
@@ -134,6 +136,7 @@ class QueryContextBuilder:
             return QueryContext(
                 original_question=question,
                 normalized_question=normalized,
+                domain=domain,
                 retrieved_nodes=[],
                 subgraph=None,
                 join_path=None,
@@ -158,6 +161,7 @@ class QueryContextBuilder:
             return QueryContext(
                 original_question=question,
                 normalized_question=normalized,
+                domain=domain,
                 retrieved_nodes=seeds,
                 subgraph=None,
                 join_path=None,
@@ -194,6 +198,7 @@ class QueryContextBuilder:
         return QueryContext(
             original_question=question,
             normalized_question=normalized,
+            domain=domain,
             retrieved_nodes=seeds,
             subgraph=subgraph,
             join_path=join_path,

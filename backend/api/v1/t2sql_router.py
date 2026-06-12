@@ -54,6 +54,7 @@ class QueryRequest(BaseModel):
     question: str
     request_id: Optional[str] = None
     session_id: Optional[str] = None
+    domain: str = "general"  # P13: "general" / "retail"
 
 
 class FeedbackRequestT2SQL(BaseModel):
@@ -100,6 +101,7 @@ async def t2sql_query(
             request_id=request_id,
             user_id=current_user.id,
             session_id=payload.session_id,
+            domain=payload.domain,
         )
         return result.model_dump(mode="json")
     except Exception as e:
@@ -141,6 +143,7 @@ async def t2sql_stream(
                     request_id=request_id,
                     user_id=current_user.id,
                     session_id=payload.session_id,
+                    domain=payload.domain,
                 )
             )
             seen_state: Optional[str] = None
