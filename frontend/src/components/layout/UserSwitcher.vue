@@ -5,43 +5,15 @@
   Apple 风格:头像 + 状态点,下拉菜单极简。
 -->
 <script setup>
-import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '../../stores/userStore'
 import { useChatStore } from '../../stores/chatStore'
-import { User, Plus, Check, SwitchButton, Close } from '@element-plus/icons-vue'
+import { User, Switch } from '@element-plus/icons-vue'
 
 const userStore = useUserStore()
 const chatStore = useChatStore()
 const router = useRouter()
-const showCreateDialog = ref(false)
-const newUserName = ref('')
-const dropdownRef = ref(null)
-
-const handleAddUser = async () => {
-  if (!newUserName.value.trim()) return
-  try {
-    // 注册是创建一个全新的 user_id(简化版后端逻辑)
-    await userStore.register(newUserName.value.trim())
-    showCreateDialog.value = false
-    newUserName.value = ''
-    // 重新加载该用户的会话(空的)
-    await chatStore.refreshSessionList(userStore.currentUser?.id)
-  } catch (e) {
-    ElMessage.error(e?.message || '创建失败')
-  }
-}
-
-// P1-2 修复: el-dropdown 没有 hide() 方法,直接弹 dialog 即可。
-// 点击事件触发后 dropdown 会因失焦自动关闭,不需要手动调。
-const handleCreateClick = () => {
-  setTimeout(() => { showCreateDialog.value = true }, 80)
-}
-
-const handleSwitch = (user) => {
-  userStore.switchUser(user)
-}
 
 const handleLogout = async () => {
   try {
@@ -60,14 +32,20 @@ const handleLogout = async () => {
   }
   // 清掉 chatStore 的消息,避免下一个用户看到
   chatStore.clearMessages?.()
-  await userStore.logout()
-  ElMessage.success('已登出')
+  try {
+    await userStore.logout()
+    ElMessage.success('已登出')
+    // 导航到登录页(在组件里做,不在 Pinia store 里)
+    router.push('/login')
+  } catch (e) {
+    ElMessage.error('登出失败')
+  }
 }
 </script>
 
 <template>
   <div class="user-switcher">
-    <el-dropdown ref="dropdownRef" trigger="click" placement="top-start">
+    <el-dropdown trigger="click" placement="top-start">
       <div class="current-user-trigger" role="button" tabindex="0" aria-label="用户菜单">
         <el-avatar
           :size="28"
@@ -89,40 +67,13 @@ const handleLogout = async () => {
             <span class="header-username">{{ userStore.currentUser?.username || '' }}</span>
           </div>
 
-          <el-dropdown-item divided @click="handleCreateClick">
-            <el-icon><Plus /></el-icon>
-            <span>注册新身份</span>
-          </el-dropdown-item>
-
           <el-dropdown-item class="logout-item" @click="handleLogout">
-            <el-icon><SwitchButton /></el-icon>
+            <el-icon><Switch /></el-icon>
             <span>登出</span>
           </el-dropdown-item>
         </el-dropdown-menu>
       </template>
     </el-dropdown>
-
-    <!-- 创建身份对话框 -->
-    <el-dialog
-      v-model="showCreateDialog"
-      title="注册新身份"
-      width="380px"
-      align-center
-      append-to-body
-    >
-      <p class="dialog-hint">注册后将以全新 user_id 独立管理会话和记忆。</p>
-      <el-input
-        v-model="newUserName"
-        placeholder="如 alice / 设计师-小王"
-        clearable
-        autofocus
-        @keyup.enter="handleAddUser"
-      />
-      <template #footer>
-        <el-button @click="showCreateDialog = false">取消</el-button>
-        <el-button type="primary" :loading="false" @click="handleAddUser">注册并登录</el-button>
-      </template>
-    </el-dialog>
   </div>
 </template>
 
@@ -240,13 +191,5 @@ const handleLogout = async () => {
 
 .logout-item :deep(.el-icon) {
   color: var(--brand-danger) !important;
-}
-
-.dialog-hint {
-  margin: 0 0 16px;
-  font-size: 13px;
-  color: var(--text-secondary);
-  line-height: 1.5;
-  letter-spacing: -0.01em;
 }
 </style>

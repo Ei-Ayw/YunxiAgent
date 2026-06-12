@@ -31,11 +31,19 @@ const tagline = computed(() =>
 )
 
 // 已被路由守卫跳转过来的,redirect 参数带回原目标
-const redirectPath = computed(() => route.query.redirect || '/')
+const redirectPath = computed(() => {
+  const r = route.query.redirect
+  let path = Array.isArray(r) ? r[0] || '/' : r || '/'
+  // 防止开放重定向攻击：只允许内部路径
+  if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//')) {
+    path = '/'
+  }
+  return path
+})
 
 // 若已有 token,直接进主页(避免无意义重输)
 onMounted(() => {
-  if (userStore.currentUser) {
+  if (userStore.currentUser?.id) {
     router.replace(redirectPath.value)
   }
 })
@@ -63,7 +71,13 @@ const onSubmit = async () => {
       await userStore.register(name)
     }
     // 登录后加载该用户的会话列表
-    await chatStore.refreshSessionList(userStore.currentUser?.id)
+    try {
+      await chatStore.refreshSessionList()
+    } catch (e) {
+      // 加载会话列表失败不应阻塞登录流程
+      console.error('加载会话列表失败:', e)
+    }
+    username.value = ''
     router.replace(redirectPath.value)
   } catch (e) {
     ElMessage.error(e?.message || '登录失败,请重试')
@@ -92,8 +106,8 @@ const onSubmit = async () => {
             placeholder="如 alice / 设计师-小王"
             autocomplete="username"
             autofocus
+            maxlength="32"
             :disabled="isSubmitting"
-            @keyup.enter="onSubmit"
           />
         </label>
 

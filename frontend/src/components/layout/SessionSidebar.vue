@@ -8,7 +8,24 @@ import SettingsDrawer from './SettingsDrawer.vue'
 const chatStore = useChatStore()
 const userStore = useUserStore()
 
-const handleSwitch = (id) => chatStore.switchSession(id)
+const handleSwitch = async (id) => {
+  try {
+    await chatStore.switchSession(id)
+  } catch (e) {
+    console.error('switchSession failed:', e)
+    ElMessage.error('切换会话失败,请重试')
+  }
+}
+
+// P0-修复: 新对话按钮独立 handler，增加错误处理
+const handleNewChat = async () => {
+  try {
+    await chatStore.newSession()
+  } catch (e) {
+    console.error('newSession failed:', e)
+    ElMessage.error('创建新会话失败,请重试')
+  }
+}
 
 /**
  * 解析 updated_at 为相对友好的时间显示。
@@ -49,11 +66,12 @@ const handleDelete = (id) => {
       confirmButtonClass: 'el-button--danger',
     }
   )
-    .then(() => {
-      chatStore.removeSession(id)
-    })
-    .catch(() => {
-      // 用户取消，不做处理
+    .then(() => chatStore.removeSession(id))
+    .catch((e) => {
+      // 用户取消时不提示，其他错误已在 removeSession 内处理
+      if (e !== 'cancel') {
+        console.error('删除会话失败:', e)
+      }
     })
 }
 
@@ -75,7 +93,7 @@ const handleKeyActivate = (e, id) => {
 
     <!-- New chat -->
     <div class="sidebar-action">
-      <button class="new-chat-btn" @click="chatStore.newSession">
+      <button class="new-chat-btn" :disabled="chatStore.isLoading" @click="handleNewChat">
         <svg width="var(--icon-sm)" height="var(--icon-sm)" viewBox="0 0 14 14" fill="none" aria-hidden="true">
           <path d="M7 1V13M1 7H13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
         </svg>
@@ -104,8 +122,8 @@ const handleKeyActivate = (e, id) => {
           <span class="session-time">{{ formatRelativeTime(item.updated_at) }}</span>
         </div>
         <button class="delete-btn" aria-label="删除会话" @click.stop="handleDelete(item.id)">
-          <svg width="var(--icon-xs)" height="var(--icon-xs)" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-            <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+            <path d="M3 3L11 11M11 3L3 11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
           </svg>
         </button>
       </div>
@@ -114,12 +132,6 @@ const handleKeyActivate = (e, id) => {
     <!-- Footer -->
     <div class="sidebar-footer">
       <UserSwitcher />
-      <button class="settings-btn" aria-label="打开设置" @click="userStore.toggleSettings">
-        <svg width="var(--icon-md)" height="var(--icon-md)" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <circle cx="8" cy="8" r="2.5" stroke="currentColor" stroke-width="1.5"/>
-          <path d="M8 1.5V3M8 13V14.5M1.5 8H3M13 8H14.5M3.4 3.4L4.4 4.4M11.6 11.6L12.6 12.6M3.4 12.6L4.4 11.6M11.6 4.4L12.6 3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-        </svg>
-      </button>
     </div>
 
     <SettingsDrawer />
@@ -129,10 +141,15 @@ const handleKeyActivate = (e, id) => {
 <style scoped>
 .sidebar {
   height: 100%;
+  width: var(--sidebar-width, 260px); /* 由 ChatView 拖拽条改写 */
+  min-width: var(--sidebar-min-width, 200px);
+  max-width: var(--sidebar-max-width, 480px);
   display: flex;
   flex-direction: column;
   background-color: var(--bg-sidebar);
   border-right: 1px solid var(--border);
+  flex-shrink: 0;
+  overflow: hidden;
 }
 
 /* Logo */
@@ -257,8 +274,6 @@ const handleKeyActivate = (e, id) => {
 }
 
 .delete-btn {
-  /* P2-修复: 触控目标 22×22 < WCAG 2.5.5 推荐的 44×44 最小值,
-     触屏点击容易误触会话切换。改为 32×32 兼顾侧栏宽度。 */
   width: 32px;
   height: 32px;
   border-radius: var(--radius-xs);
@@ -269,14 +284,15 @@ const handleKeyActivate = (e, id) => {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  opacity: 0;
+  opacity: 0.45;
   transition: all 0.15s ease;
   padding: 0;
   flex-shrink: 0;
 }
 
-.session-item:hover .delete-btn { opacity: 1; }
+.session-item:hover .delete-btn { opacity: 0.85; }
 .delete-btn:hover {
+  opacity: 1;
   background: var(--danger-bg);
   color: var(--brand-danger);
 }
@@ -299,33 +315,6 @@ const handleKeyActivate = (e, id) => {
   border-top: 1px solid var(--border);
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-}
-
-.settings-btn {
-  width: 34px;
-  height: 34px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-tertiary);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: all 0.18s ease;
-  flex-shrink: 0;
-}
-
-.settings-btn:hover {
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-  background: var(--bg-secondary);
-}
-
-.settings-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 </style>

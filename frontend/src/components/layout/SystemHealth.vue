@@ -31,7 +31,7 @@
       <div v-for="srv in mcpServers" :key="srv.name" class="srv-item">
         <div class="srv-info">
           <span class="srv-name">{{ srv.name }}</span>
-          <span class="srv-tools">{{ srv.toolCount }} tools</span>
+          <span class="srv-tools">{{ srv.tool_count }} tools</span>
         </div>
         <el-tag size="mini" type="success" ghost>Connected</el-tag>
       </div>
@@ -56,11 +56,15 @@ let pollTimer = null
 const fetchMCPStatus = async () => {
   try {
     const data = await fetchMcpStatus()
-    mcpServers.value = data.servers || []
+    // P0-修复: 兼容后端返回数组或 { servers: [...] } 两种格式
+    const servers = Array.isArray(data) ? data : (data?.servers || [])
+    mcpServers.value = servers
     isConnected.value = true
   } catch (error) {
     console.error('获取MCP状态失败', error)
     isConnected.value = false
+    // 失败时清空服务器列表，避免显示旧数据
+    mcpServers.value = []
   }
 }
 
@@ -78,6 +82,8 @@ const stopPolling = () => {
 }
 
 onMounted(() => {
+  // P0-修复: 无论抽屉是否打开，先获取一次状态，避免首次打开时无数据
+  fetchMCPStatus()
   if (userStore.isSettingsOpen) startPolling()
 })
 watch(() => userStore.isSettingsOpen, (open) => {

@@ -23,6 +23,10 @@ const activeTab = ref('profile')
 
 // P0-3: 专属 API Key 本地双向绑定
 const apiKeyInput = ref(userStore.apiKeyDraft || '')
+// P0-修复: 用户名本地绑定,避免直接 mutation Pinia state
+const usernameInput = ref(userStore.currentUser?.username || '')
+// P0-修复: 模型选择本地绑定,避免直接 mutation Pinia state
+const preferredModelInput = ref(userStore.currentUser?.preferred_model || '')
 
 // 头像上传前端预校验(后端还有 MIME/magic 嗅探兜底)
 const AVATAR_MAX_BYTES = 5 * 1024 * 1024
@@ -44,15 +48,15 @@ const handleAvatarUpload = async (options) => {
     await userStore.updateAvatar(file)
     ElMessage.success('头像上传成功')
   } catch (error) {
-    // 把后端 detail 透传,不再"上传失败"一锅端
-    const detail = error?.response?.data?.detail || error?.message
+    // fetch API 没有 .response，直接透传 error.message
+    const detail = error?.message
     ElMessage.error(detail ? `头像上传失败: ${detail}` : '头像上传失败')
   }
 }
 
 const handleSaveProfile = async () => {
   try {
-    await userStore.updateUsername(userStore.currentUser.username)
+    await userStore.updateUsername(usernameInput.value)
     ElMessage.success('资料已更新')
   } catch (error) {
     ElMessage.error('更新失败')
@@ -73,12 +77,13 @@ const handleSaveApiKey = async () => {
 // 旧实现只保存 API Key,preferred_model 改了也没生效
 const handleSaveConfig = async () => {
   try {
-    const model = userStore.currentUser?.preferred_model || null
+    const model = preferredModelInput.value || null
     await userStore.updateApiKey(apiKeyInput.value)
-    if (model !== null) {
-      const { updateUserProfile } = await import('../../api/agent')
+    if (model !== null && userStore.currentUser?.id) {
+      const { updateUserProfile } = await import('../../api/agent.js')
       await updateUserProfile(userStore.currentUser.id, { preferred_model: model })
-      userStore.currentUser.preferred_model = model
+      // 同步更新本地 state,避免刷新后丢失
+      userStore.currentUser = { ...userStore.currentUser, preferred_model: model }
     }
     ElMessage.success('模型配置已保存')
   } catch (error) {
@@ -106,16 +111,19 @@ const handleClearData = () => {
     .then(async () => {
       try {
         // 后端原子接口:1 次 DELETE messages + 1 次 DELETE sessions
-        const res = await clearAllSessions(userStore.currentUser?.id)
-        ElMessage.success(`已清理 ${res.deleted} 个会话`)
+        const res = await clearAllSessions()
+        ElMessage.success(`已清理 ${res?.deleted ?? 0} 个会话`)
         // 刷新本地会话列表与状态
-        await chatStore.refreshSessionList(userStore.currentUser?.id)
+        await chatStore.refreshSessionList()
       } catch (e) {
         ElMessage.error(`清理失败: ${e.message}`)
       }
     })
-    .catch(() => {
-      // 用户取消二次确认,无需提示
+    .catch((e) => {
+      // 用户取消二次确认时不提示，其他错误需要提示
+      if (e !== 'cancel' && e?.message) {
+        ElMessage.error(`操作失败: ${e.message}`)
+      }
     })
 }
 </script>
@@ -127,6 +135,7 @@ const handleClearData = () => {
     direction="rtl"
     size="450px"
     custom-class="premium-drawer"
+    append-to-body
   >
     <el-tabs v-model="activeTab" class="settings-tabs">
       <!-- 1. 账户资料页 -->
@@ -156,13 +165,13 @@ const handleClearData = () => {
                 </div>
               </div>
             </el-upload>
-            <div class="user-id-badge">ID: {{ userStore.currentUser.id.slice(0, 8) }}</div>
+            <div class="user-id-badge">ID: {{ userStore.currentUser?.id?.slice(0, 8) || 'N/A' }}</div>
           </section>
 
           <section class="settings-section">
             <el-form label-position="top">
               <el-form-item label="显示名称">
-                <el-input v-model="userStore.currentUser.username" placeholder="建议使用昵称" />
+                <el-input v-model="usernameInput" placeholder="建议使用昵称" />
               </el-form-item>
               <el-button type="primary" class="w-full" @click="handleSaveProfile">保存基本信息</el-button>
             </el-form>
@@ -206,7 +215,8 @@ const handleClearData = () => {
                 />
               </el-form-item>
               <el-form-item label="默认推理模型">
-                <el-select v-model="userStore.currentUser.preferred_model" class="w-full" placeholder="请选择">
+                <!-- P0-修复: 避免直接 mutation Pinia state，使用本地 ref + 保存时同步 -->
+                <el-select v-model="preferredModelInput" class="w-full" placeholder="请选择">
                   <el-option label="GLM-4 (最新版)" value="glm-4" />
                   <el-option label="GLM-4-Flash (极速)" value="glm-4-flash" />
                 </el-select>

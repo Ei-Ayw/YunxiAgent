@@ -21,17 +21,13 @@ onMounted(async () => {
 })
 
 // P0-1: 全局错误监听 - 将 store 中静默写入的 errorMessage 转为可见的 toast
+// 注意: setError 内部已调用 ElMessage.error,这里只负责消费后清空,避免重复弹窗
 watch(
   () => chatStore.errorMessage,
   (msg) => {
     if (!msg) return
-    ElMessage.error({
-      message: msg,
-      duration: 5000,
-      showClose: true,
-    })
     // 消费后立刻清空，避免下次重复弹出
-    chatStore.errorMessage = ''
+    chatStore.setError('')
   }
 )
 </script>
