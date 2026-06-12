@@ -55,6 +55,9 @@ _SLOT_PATTERNS = {
         re.UNICODE,
     ),
     "brand_pair": re.compile(r"([一-龥A-Za-z0-9]{2,8})\s*和\s*([一-龥A-Za-z0-9]{2,8})", re.UNICODE),
+    "price_budget": re.compile(r"(\d+)\s*(?:块|元)", re.UNICODE),
+    "order_id": re.compile(r"(?:订单|单号)\s*(\d+)", re.UNICODE),
+    "model_pair": re.compile(r"(.{2,30}?)\s*(?:和|跟|vs|VS)\s*(.{2,30}?)(?:区别|对比|比较|选哪个)", re.UNICODE),
 }
 
 
@@ -96,6 +99,19 @@ def extract_slots(question: str) -> Dict[str, Any]:
         if a and b and a != b:
             slots["brand_a"] = a
             slots["brand_b"] = b
+    # 预算/订单/型号对
+    if m := _SLOT_PATTERNS["price_budget"].search(question):
+        budget = int(m.group(1))
+        slots["target_price"] = budget
+        slots["price_min"] = max(0, int(budget * 0.8))
+        slots["price_max"] = int(budget * 1.2)
+    if m := _SLOT_PATTERNS["order_id"].search(question):
+        slots["order_id"] = int(m.group(1))
+    if m := _SLOT_PATTERNS["model_pair"].search(question):
+        a, b = m.group(1).strip(), m.group(2).strip()
+        if a and b and a != b:
+            slots["model_a"] = match_model(a) or a
+            slots["model_b"] = match_model(b) or b
     return slots
 
 
@@ -184,14 +200,14 @@ def _render_new_customers(slots: Dict, params: Dict) -> str:
     return (
         f"SELECT COUNT(*) AS new_customers\n"
         f"FROM {retail_config.customer_table} c\n"
-        f"WHERE c.registered_at BETWEEN '{tr.start.isoformat()}' AND '{tr.end.isoformat()}';"
+        f"WHERE c.registration_date BETWEEN '{tr.start.isoformat()}' AND '{tr.end.isoformat()}';"
     )
 
 
 def _render_top_customers_aov(slots: Dict, params: Dict) -> str:
     k = slots.get("k", 10)
     return (
-        f"SELECT c.customer_id, c.customer_name, AVG(o.total) AS avg_total\n"
+        f"SELECT c.customer_id, c.customer_name, AVG(o.actual_amount) AS avg_total\n"
         f"FROM {retail_config.customer_table} c\n"
         f"JOIN {retail_config.order_table} o ON o.customer_id = c.customer_id\n"
         f"WHERE o.order_status IN ('PAID', 'SHIPPED', 'COMPLETED')\n"
@@ -241,6 +257,85 @@ def _render_price_range(slots: Dict, params: Dict) -> str:
         f"WHERE p.sale_price BETWEEN :price_min AND :price_max\n"
         f"  AND p.short_name LIKE :cat_like\n"
         f"ORDER BY p.sale_price ASC\n"
+        f"LIMIT 100;"
+    )
+
+
+def _render_recommend_by_price(slots: Dict, params: Dict) -> str:
+    """价格附近商品推荐:5000 块左右的手机。"""
+    price = float(params.get("target_price", 5000))
+    low = max(0.0, price * 0.8)
+    high = price * 1.2
+    return (
+        f"SELECT p.product_id, p.product_name, p.sale_price AS price, p.rating, p.sales_30d\n"
+        f"FROM {retail_config.product_table} p\n"
+        f"WHERE p.sale_price BETWEEN {low:.2f} AND {high:.2f}\n"
+        f"  AND p.short_name LIKE :cat_like\n"
+        f"ORDER BY p.rating DESC, p.sales_30d DESC, p.sale_price ASC\n"
+        f"LIMIT :k;"
+    )
+
+
+def _render_product_compare(slots: Dict, params: Dict) -> str:
+    """两个型号/关键词横向对比。"""
+    return (
+        f"SELECT p.product_id, p.product_name, p.sale_price AS price, p.rating, p.sales_30d, p.stock_total\n"
+        f"FROM {retail_config.product_table} p\n"
+        f"WHERE p.product_name LIKE :model_a_like OR p.product_name LIKE :model_b_like\n"
+        f"ORDER BY p.rating DESC, p.sales_30d DESC\n"
+        f"LIMIT 100;"
+    )
+
+
+def _render_refund_status(slots: Dict, params: Dict) -> str:
+    """订单退款进度。"""
+    return (
+        f"SELECT r.refund_id, r.order_id, r.product_id, r.refund_amount, r.refund_status,\n"
+        f"       r.refund_applied_at, r.refund_completed_at\n"
+        f"FROM refund r\n"
+        f"WHERE (:order_id = 0 OR r.order_id = :order_id)\n"
+        f"ORDER BY r.refund_applied_at DESC\n"
+        f"LIMIT :k;"
+    )
+
+
+def _render_refund_rate(slots: Dict, params: Dict) -> str:
+    """退款率。"""
+    tr = slots.get("time_range") or resolve_time_range("最近一个月")
+    time_filter = (
+        f"WHERE o.created_at BETWEEN '{tr.start.isoformat()}' AND '{tr.end.isoformat()}'"
+        if tr else ""
+    )
+    return (
+        f"SELECT COUNT(DISTINCT r.order_id) AS refund_orders, COUNT(DISTINCT o.order_id) AS total_orders,\n"
+        f"       ROUND(COUNT(DISTINCT r.order_id) * 1.0 / NULLIF(COUNT(DISTINCT o.order_id), 0), 4) AS refund_rate\n"
+        f"FROM {retail_config.order_table} o\n"
+        f"LEFT JOIN refund r ON r.order_id = o.order_id\n"
+        f"{time_filter}\n"
+        f"LIMIT 100;"
+    )
+
+
+def _render_delivery_eta(slots: Dict, params: Dict) -> str:
+    """到货/补货预估:看在途库存。"""
+    return (
+        f"SELECT p.product_id, p.product_name, COALESCE(SUM(i.in_transit_quantity), 0) AS in_transit_qty,\n"
+        f"       COALESCE(SUM(i.available_quantity), 0) AS available_qty\n"
+        f"FROM {retail_config.product_table} p\n"
+        f"LEFT JOIN {retail_config.inventory_table} i ON i.product_id = p.product_id\n"
+        f"WHERE p.short_name = :model OR p.product_name LIKE :model_like\n"
+        f"GROUP BY p.product_id, p.product_name\n"
+        f"LIMIT 100;"
+    )
+
+
+def _render_product_rating(slots: Dict, params: Dict) -> str:
+    """商品评分/评价数。"""
+    return (
+        f"SELECT p.product_id, p.product_name, p.rating, p.rating_count\n"
+        f"FROM {retail_config.product_table} p\n"
+        f"WHERE p.short_name = :model OR p.product_name LIKE :model_like\n"
+        f"ORDER BY p.rating DESC, p.rating_count DESC\n"
         f"LIMIT 100;"
     )
 
@@ -330,6 +425,54 @@ retail_templates: List[RetailTemplate] = [
         description="价格区间筛选",
         category="商品属性",
     ),
+    RetailTemplate(
+        intent_code="retail_recommend_by_price",
+        patterns=[r"^.*?(\d+)\s*(?:块|元).{0,12}(?:左右|以内|上下)?.{0,12}(?:推荐|买|选|有什么)"],
+        slot_keys=["price_min", "category", "k"],
+        render_sql=_render_recommend_by_price,
+        description="按预算推荐商品",
+        category="推荐",
+    ),
+    RetailTemplate(
+        intent_code="retail_product_compare",
+        patterns=[r"^.*?(\S.{1,20}?)\s*(?:和|跟|vs|VS)\s*(\S.{1,20}?)\s*(?:区别|对比|比较|选哪个)"],
+        slot_keys=["model_a", "model_b"],
+        render_sql=_render_product_compare,
+        description="型号对比",
+        category="推荐",
+    ),
+    RetailTemplate(
+        intent_code="retail_refund_status",
+        patterns=[r"^.*?(?:退款进度|退款状态|退到哪|退了吗|退款了吗)"],
+        slot_keys=["order_id", "k"],
+        render_sql=_render_refund_status,
+        description="退款进度查询",
+        category="售后",
+    ),
+    RetailTemplate(
+        intent_code="retail_refund_rate",
+        patterns=[r"^.*?(?:退款率|退货率|退款比例)"],
+        slot_keys=["time_phrase"],
+        render_sql=_render_refund_rate,
+        description="退款率统计",
+        category="售后",
+    ),
+    RetailTemplate(
+        intent_code="retail_delivery_eta",
+        patterns=[r"^(.+?)(?:什么时候(?:到货|补货)|多久(?:到货|有货)|到货时间|补货时间)$"],
+        slot_keys=["model"],
+        render_sql=_render_delivery_eta,
+        description="到货/补货查询",
+        category="物流库存",
+    ),
+    RetailTemplate(
+        intent_code="retail_product_rating",
+        patterns=[r"^(.+?)(?:评分|评价|好评率|几星|口碑)$"],
+        slot_keys=["model"],
+        render_sql=_render_product_rating,
+        description="商品评分查询",
+        category="评价",
+    ),
 ]
 
 
@@ -380,8 +523,16 @@ def render_to_sql(template: RetailTemplate, slots: Optional[Dict[str, Any]] = No
         params["n"] = 10  # 默认 10 件
     if "price_min" in slots:
         params["price_min"] = int(slots["price_min"])
+    else:
+        params["price_min"] = 0
     if "price_max" in slots:
         params["price_max"] = int(slots["price_max"])
+    else:
+        params["price_max"] = 999999999
+    if "target_price" in slots:
+        params["target_price"] = int(slots["target_price"])
+    else:
+        params["target_price"] = 5000
     if "brand_a" in slots:
         params["brand_a"] = slots["brand_a"]
         params["brand_a_like"] = f"%{slots['brand_a']}%"
@@ -394,6 +545,22 @@ def render_to_sql(template: RetailTemplate, slots: Optional[Dict[str, Any]] = No
     else:
         params["brand_b"] = ""
         params["brand_b_like"] = "%%"
+    if "model_a" in slots:
+        params["model_a"] = slots["model_a"]
+        params["model_a_like"] = f"%{slots['model_a']}%"
+    else:
+        params["model_a"] = ""
+        params["model_a_like"] = "%%"
+    if "model_b" in slots:
+        params["model_b"] = slots["model_b"]
+        params["model_b_like"] = f"%{slots['model_b']}%"
+    else:
+        params["model_b"] = ""
+        params["model_b_like"] = "%%"
+    if "order_id" in slots:
+        params["order_id"] = int(slots["order_id"])
+    else:
+        params["order_id"] = 0
     if "time_range" in slots:
         tr: TimeRange = slots["time_range"]
         params["time_range_start"] = tr.start.isoformat()

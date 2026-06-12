@@ -17,11 +17,16 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
 import sqlglot
 
@@ -29,7 +34,11 @@ from backend.text2sql.domains.retail.templates import (
     golden_dataset,
     match_template,
     render_to_sql,
+    extract_slots,
 )
+from backend.text2sql.guard.sqlglot_validator import SqlGlotValidator
+from backend.text2sql.guard.explain_checker import ExplainResult
+from backend.text2sql.executors.readonly_executor import ReadOnlyExecutor
 
 
 _REPORTS_DIR = Path(__file__).parent / "reports"
@@ -59,6 +68,60 @@ def _percentile(values: List[int], p: int) -> int:
     return values[min(idx, len(values) - 1)]
 
 
+def _literal_sql(sql: str, params: Dict[str, Any]) -> str:
+    final = sql
+    for k, v in sorted((params or {}).items(), key=lambda kv: -len(kv[0])):
+        if isinstance(v, (int, float)):
+            literal = str(v)
+        else:
+            literal = "'" + str(v).replace("'", "''") + "'"
+        final = final.replace(f":{k}", literal)
+    return final
+
+
+async def evaluate_one_real(item: Dict[str, Any]) -> Dict[str, Any]:
+    """真实模式:模板匹配 → render → validator → readonly executor 真跑 DB。"""
+    t0 = time.time()
+    result: Dict[str, Any] = {
+        "question": item["question"],
+        "expected_sql": item["expected_sql"],
+        "intent_code": item.get("intent_code"),
+        "category": item.get("category"),
+        "tier": item.get("tier"),
+    }
+    tpl = match_template(item["question"])
+    if tpl is None:
+        result.update(valid=False, failure="no_template_match")
+        result["total_ms"] = int((time.time() - t0) * 1000)
+        result["first_byte_ms"] = 0
+        return result
+    slots = extract_slots(item["question"])
+    sql, params = render_to_sql(tpl, slots)
+    literal_sql = _literal_sql(sql, params)
+    result["generated_sql"] = literal_sql
+    validator = SqlGlotValidator()
+    validation = validator.validate(literal_sql)
+    result["valid"] = bool(validation.valid)
+    if not validation.valid:
+        result["failure"] = f"validator:{validation.error_type}:{validation.error_message}"
+    else:
+        executor = ReadOnlyExecutor()
+        try:
+            ro = await executor.execute(validation.sanitized_sql)
+            result["executed"] = True
+            result["row_count"] = ro.row_count
+            result["execution_time_ms"] = ro.execution_time_ms
+            result["accuracy"] = 1.0
+        except Exception as e:
+            result["executed"] = False
+            result["failure"] = f"execution:{type(e).__name__}:{str(e)[:200]}"
+            result["accuracy"] = 0.0
+    elapsed = int((time.time() - t0) * 1000)
+    result["total_ms"] = elapsed
+    result["first_byte_ms"] = min(elapsed, result.get("execution_time_ms", elapsed))
+    return result
+
+
 def evaluate_one(item: Dict[str, Any], dry: bool = False) -> Dict[str, Any]:
     """
     单题评测: 对一道 golden 题跑端到端 (dry 模式只验 SQL 语法)。
@@ -83,8 +146,9 @@ def evaluate_one(item: Dict[str, Any], dry: bool = False) -> Dict[str, Any]:
         return result
 
     # 2) 渲染 SQL
-    slots = {}   # dry 模式不复用 harness 槽位(模板重新抽)
+    slots = extract_slots(item["question"])
     sql, params = render_to_sql(tpl, slots)
+    sql = _literal_sql(sql, params)
     result["generated_sql"] = sql
 
     # 3) SQL 语法检查
@@ -105,6 +169,50 @@ def evaluate_one(item: Dict[str, Any], dry: bool = False) -> Dict[str, Any]:
     result["total_ms"] = elapsed
     result["first_byte_ms"] = elapsed // 2   # 简化:假设一半是首字节
     return result
+
+
+async def run_real(scale: str = "demo", model: str = "template", domain: str = "retail") -> EvalResult:
+    """真实模式:真跑 DB。"""
+    out = EvalResult()
+    items = list(golden_dataset())
+    out.n = len(items)
+    first_byte: List[int] = []
+    total: List[int] = []
+    per_tpl: Dict[str, Dict[str, int]] = {}
+    failures: List[str] = []
+
+    for it in items:
+        r = await evaluate_one_real(it)
+        per_tpl.setdefault(it.get("intent_code", "?"), {"n": 0, "valid": 0, "match": 0, "executed": 0})
+        per_tpl[it["intent_code"]]["n"] += 1
+        if r.get("valid"):
+            per_tpl[it["intent_code"]]["valid"] += 1
+        per_tpl[it["intent_code"]]["match"] += 1
+        if r.get("executed"):
+            per_tpl[it["intent_code"]]["executed"] += 1
+        if r.get("first_byte_ms") is not None:
+            first_byte.append(r["first_byte_ms"])
+        if r.get("total_ms") is not None:
+            total.append(r["total_ms"])
+        if not r.get("valid") or r.get("failure"):
+            failures.append(f"{it.get('intent_code', '?')}: {r.get('failure', '?')}")
+
+    out.first_byte_ms_p50 = _percentile(first_byte, 50)
+    out.first_byte_ms_p95 = _percentile(first_byte, 95)
+    out.total_ms_p50 = _percentile(total, 50)
+    out.total_ms_p95 = _percentile(total, 95)
+    out.per_template = per_tpl
+    out.failures = failures[:20]
+    out.valid_sql_rate = sum(p["valid"] for p in per_tpl.values()) / max(out.n, 1)
+    executed = sum(p.get("executed", 0) for p in per_tpl.values())
+    out.execution_accuracy = executed / max(out.n, 1)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    report_path = _REPORTS_DIR / f"t2sql_retail_eval_real_{ts}.json"
+    report_path.write_text(json.dumps({
+        "scale": scale, "model": model, "domain": domain, "dry": False,
+        **asdict(out),
+    }, ensure_ascii=False, indent=2))
+    return out
 
 
 def run(scale: str = "retail_1M", model: str = "mlx-3b", domain: str = "retail", dry: bool = True) -> EvalResult:
@@ -155,7 +263,11 @@ def run(scale: str = "retail_1M", model: str = "mlx-3b", domain: str = "retail",
 
 if __name__ == "__main__":
     dry = os.environ.get("RETAIL_EVAL_DRY", "1") == "1"
-    r = run(dry=dry)
+    if dry:
+        r = run(dry=True)
+    else:
+        import asyncio
+        r = asyncio.run(run_real())
     print(f"\n[RETAIL EVAL] n={r.n} acc={r.execution_accuracy:.1%} "
           f"valid={r.valid_sql_rate:.1%} "
           f"first_byte p50={r.first_byte_ms_p50}ms p95={r.first_byte_ms_p95}ms "

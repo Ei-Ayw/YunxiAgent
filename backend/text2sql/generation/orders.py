@@ -346,10 +346,10 @@ class OrderGenerator:
                 "actual_amount": actual_amount_total,
                 "freight_amount": round(freight, 2),
                 "discount_total": order_discount,
-                "created_at": created.isoformat(sep=" "),
-                "paid_at": paid.isoformat(sep=" ") if paid else None,
-                "shipped_at": shipped.isoformat(sep=" ") if shipped else None,
-                "completed_at": completed.isoformat(sep=" ") if completed else None,
+                "created_at": created,
+                "paid_at": paid,
+                "shipped_at": shipped,
+                "completed_at": completed,
             }
 
             yield order, items

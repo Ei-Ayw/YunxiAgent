@@ -15,12 +15,16 @@ from typing import Dict, Iterator, List, Optional, Tuple
 from .config import TierSpec
 
 
-def __parse_dt(s: str) -> datetime:
+def __parse_dt(s) -> datetime:
     if not s:
         return None
+    if isinstance(s, datetime):
+        return s
+    if hasattr(s, "year") and hasattr(s, "month") and hasattr(s, "day"):
+        return datetime(s.year, s.month, s.day)
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
         try:
-            return datetime.strptime(s, fmt)
+            return datetime.strptime(str(s), fmt)
         except Exception:
             continue
     return None
@@ -45,7 +49,7 @@ def aggregate_daily_sales(
         dt = __parse_dt(order.get("paid_at") or order.get("created_at") or "")
         if dt is None:
             continue
-        d = dt.date().isoformat()
+        d = dt.date()  # P9 修复:date 对象,asyncpg 直接绑定
         order_counted = False
         for it in items:
             pid = int(it["product_id"])
@@ -62,7 +66,7 @@ def aggregate_daily_sales(
         dt = __parse_dt(r.get("refund_completed_at") or r.get("refund_applied_at") or "")
         if dt is None:
             continue
-        d = dt.date().isoformat()
+        d = dt.date()  # P9 修复:date 对象(不是字符串)
         pid = int(r["product_id"])
         key = (d, pid)
         if key not in agg:

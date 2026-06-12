@@ -137,7 +137,7 @@ class InventoryGenerator:
                     "reorder_point": int(reorder),
                     "maximum_stock": int(maximum),
                     "status": status,
-                    "updated_at": (datetime(2026, 6, 1) - timedelta(days=int(self.rng.integers(0, 90)))).isoformat(sep=" "),
+                    "updated_at": (datetime(2026, 6, 1) - timedelta(days=int(self.rng.integers(0, 90)))),  # P9 修复:datetime 对象
                 }
                 produced += 1
 

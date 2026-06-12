@@ -18,6 +18,7 @@ Py3.9 兼容:全 Optional[X]
 """
 from __future__ import annotations
 
+import re
 import time
 from enum import Enum
 from typing import Any, Dict, List, Optional
@@ -44,6 +45,7 @@ from backend.text2sql.inference import (
     get_generator,
     SqlExtractor,
     MockGenerator,
+    RuleBasedGenerator,
 )
 from backend.text2sql.intent.render import TemplateRenderer
 from backend.text2sql.intent.router import IntentRouter, RoutingResult
@@ -176,14 +178,18 @@ class QueryOrchestrator:
         self.metrics = t2sql_metrics
         # generator 工厂
         self._generator = generator  # may be None, lazy init
+        # P9-4: 多轮 session 上下文缓存 — key=session_id, value=last (channel, k, model, brand, ...)
+        # 进程内 dict,重启即丢(可后续接 Redis);仅供 demo / 短会话使用
+        self._session_context: Dict[str, Dict[str, Any]] = {}
 
     def _get_generator(self):
         if self._generator is None:
             try:
                 self._generator = get_generator()
             except Exception as e:
-                logger.warning(f"Orchestrator: get_generator 失败,降级 Mock: {e}")
-                self._generator = MockGenerator(fixed_sql="SELECT 1")
+                logger.warning(f"Orchestrator: get_generator 失败,降级 RuleBased: {e}")
+                # P9-2 修复:不再降级 Mock(返 SELECT 1 无意义),改用 RuleBased(走通用模板)
+                self._generator = RuleBasedGenerator()
         return self._generator
 
     # ==================================================================
@@ -208,6 +214,11 @@ class QueryOrchestrator:
             state=State.RECEIVED.value,
             original_question=question,
         )
+
+        # P9-4 多轮 session 上下文:检测"再来 N 个" / "更便宜的"等短问,从上次 query 继承 slots
+        question, carry_over = self._apply_carry_over(question, session_id, domain)
+        if carry_over:
+            result.matched_entities = [{"carry_over": carry_over}]
 
         # Stage 1: RECEIVED → NORMALIZED
         t0 = time.perf_counter()
@@ -489,6 +500,110 @@ class QueryOrchestrator:
         s = " ".join(s.split())
         return s
 
+    # ==================================================================
+    # P9-4: 多轮 session 上下文
+    # ==================================================================
+
+    # 短问 → 携带模板(pattern, 上一轮的 slots 合并)
+    _SHORT_FOLLOWUP_PATTERNS = [
+        # "再来 5 个" / "再来 5 款" → 用 last.k=5,继承 category/time_phrase
+        (re.compile(r"^再来\s*(\d+)\s*(?:个|款|名|件|台)?(?:商品)?$"), "carry_k"),
+        # "再来" 无数字 → 用 last.k 或默认 5
+        (re.compile(r"^再来(?:一些|几个)?$"), "carry_k_default"),
+        # "更便宜的" → 翻转 ORDER BY 方向
+        (re.compile(r"^(?:更|再)便宜(?:点|的|一些)?$"), "flip_to_asc"),
+        # "更贵的"
+        (re.compile(r"^(?:更|再)贵(?:点|的|一些)?$"), "flip_to_desc"),
+        # "更热销" → 仍 top_k_sales
+        (re.compile(r"^更(?:热|畅)销(?:的|一些)?$"), "keep"),
+    ]
+
+    def _apply_carry_over(
+        self, question: str, session_id: Optional[str], domain: str
+    ) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """
+        多轮 session 上下文:检测"再来 5 个"等短问,继承上次的 slots。
+
+        Returns: (rewritten_question, carry_over_dict or None)
+        """
+        if not session_id or domain != "retail":
+            return question, None
+        last = self._session_context.get(session_id)
+        if not last:
+            return question, None
+        q = question.strip()
+        for pat, action in self._SHORT_FOLLOWUP_PATTERNS:
+            m = pat.match(q)
+            if not m:
+                continue
+            # 拼出一个完整的 question 让 retail 模板能再次命中
+            if action == "carry_k":
+                k = int(m.group(1))
+                last_k = last.get("k", k)
+                last_cat = last.get("category", "")
+                last_time = last.get("time_phrase", "最近一个月")
+                # 拼成"销量最高的 N 款 类别"形式
+                intent_kind = last.get("intent", "top_sales")
+                if intent_kind == "top_sales":
+                    rewritten = f"最近{last_time}销量最高的{k}款{last_cat}".replace("款 ", "款").strip()
+                elif intent_kind == "top_cheap":
+                    rewritten = f"最便宜的{k}款{last_cat}".strip()
+                elif intent_kind == "top_expensive":
+                    rewritten = f"最贵的{k}款{last_cat}".strip()
+                else:
+                    rewritten = f"{last_time}销量最高的{k}款{last_cat}".strip()
+                return rewritten, {"action": "carry_k", "k": k, "from": last}
+            elif action == "carry_k_default":
+                k = last.get("k", 5)
+                last_cat = last.get("category", "")
+                intent_kind = last.get("intent", "top_sales")
+                if intent_kind == "top_cheap":
+                    rewritten = f"最便宜的{k}款{last_cat}".strip()
+                else:
+                    rewritten = f"销量最高的{k}款{last_cat}".strip()
+                return rewritten, {"action": "carry_k_default", "k": k, "from": last}
+            elif action == "flip_to_asc":
+                rewritten = f"最便宜的{last.get('k', 5)}款{last.get('category', '')}".strip()
+                return rewritten, {"action": "flip_asc", "k": last.get('k', 5)}
+            elif action == "flip_to_desc":
+                rewritten = f"最贵的{last.get('k', 5)}款{last.get('category', '')}".strip()
+                return rewritten, {"action": "flip_desc", "k": last.get('k', 5)}
+        return question, None
+
+    def _save_session_context(
+        self, session_id: Optional[str], result: QueryOrchestratorResult
+    ) -> None:
+        """把本次 query 的关键 slots 存到 _session_context,供下次 carry-over 用。"""
+        if not session_id:
+            return
+        if result.channel != "retail_template":
+            return
+        # 推断 intent 类别(top_sales / top_cheap / top_expensive / inventory / price)
+        sql = (result.generated_sql or "").lower()
+        ctx: Dict[str, Any] = {"ts": time.time()}
+        if "sold_qty" in sql and "order by sold_qty" in sql:
+            ctx["intent"] = "top_sales"
+        elif "order by p.sale_price asc" in sql:
+            ctx["intent"] = "top_cheap"
+        elif "order by p.sale_price desc" in sql:
+            ctx["intent"] = "top_expensive"
+        elif "available_qty" in sql or "inventory" in sql:
+            ctx["intent"] = "inventory"
+        elif "sale_price" in sql:
+            ctx["intent"] = "price"
+        # 从 matched_entities 抽 category / k
+        for e in (result.matched_entities or []):
+            if isinstance(e, dict):
+                if e.get("carry_over"):
+                    continue
+                if "category" in e:
+                    ctx["category"] = e["category"]
+                if "k" in e:
+                    ctx["k"] = int(e["k"])
+                if "time_phrase" in e:
+                    ctx["time_phrase"] = e["time_phrase"]
+        self._session_context[session_id] = ctx
+
     async def _generate_sql(
         self,
         question: str,
@@ -655,9 +770,14 @@ class QueryOrchestrator:
         user_id: str,
         session_id: Optional[str],
     ) -> None:
-        """落 log + Kafka — 失败不致命(各自 swallow)。"""
+        """落 log + Kafka + P9-4 session 缓存 — 失败不致命(各自 swallow)。"""
         try:
             await self.query_logger.log(result, request_id, user_id, session_id)
+        except Exception:
+            pass
+        # P9-4: 保存本次 query 的关键 slot 给下次 carry-over
+        try:
+            self._save_session_context(session_id, result)
         except Exception:
             pass
         try:

@@ -115,8 +115,8 @@ class RefundGenerator:
                     "refund_amount": round(rf_amt, 2),
                     "refund_reason": reason,
                     "refund_status": status,
-                    "refund_applied_at": applied_at.isoformat(sep=" "),
-                    "refund_completed_at": completed_at.isoformat(sep=" ") if completed_at else None,
+                    "refund_applied_at": applied_at,
+                    "refund_completed_at": completed_at if completed_at else None,  # P9 修复:datetime 对象
                 }
                 produced += 1
 
