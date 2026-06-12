@@ -1,5 +1,5 @@
 from __future__ import annotations
-from datetime import date
+from datetime import date, timedelta
 import sys
 from pathlib import Path
 
@@ -19,30 +19,38 @@ from backend.text2sql.domains.retail.semantics import (
 
 
 def test_resolve_time_range_last_3_months():
-    """最近三个月 = 自然月 2026-03-12 ~ 2026-06-12。"""
+    """最近三个月 = 锚点往前 90 天(rolling,review #5 修复后随 today 滚动)。"""
     tr = resolve_time_range("最近三个月")
     assert isinstance(tr, TimeRange)
-    assert tr.start == date(2026, 3, 12)
-    assert tr.end == date(2026, 6, 12)
+    assert tr.end == date.today()  # review #5: end 跟随 today()
+    assert tr.start == date.today() - timedelta(days=90)
     assert tr.definition_note  # 非空
 
 
 def test_resolve_time_range_last_month():
+    """上月=自然月,review #5 后随 today() 滚动。"""
     tr = resolve_time_range("上月")
-    assert tr.start == date(2026, 5, 1)
-    assert tr.end == date(2026, 5, 31)
+    today = date.today()
+    first_this_month = today.replace(day=1)
+    end_prev_month = first_this_month - timedelta(days=1)
+    start_prev_month = end_prev_month.replace(day=1)
+    assert tr.start == start_prev_month
+    assert tr.end == end_prev_month
 
 
 def test_resolve_time_range_this_quarter():
+    """本季度=自然季度,review #5 后 end 跟随 today() 滚动。"""
     tr = resolve_time_range("本季度")
-    assert tr.start == date(2026, 4, 1)   # Q2
-    assert tr.end == date(2026, 6, 30)
+    today = date.today()
+    q_start_month = ((today.month - 1) // 3) * 3 + 1
+    assert tr.start == date(today.year, q_start_month, 1)
+    assert tr.end == today
 
 
 def test_resolve_time_range_30_days_rolling():
     tr = resolve_time_range("最近30天")
-    assert tr.start == date(2026, 5, 13)
-    assert tr.end == date(2026, 6, 12)
+    assert tr.start == date.today() - timedelta(days=30)
+    assert tr.end == date.today()
     assert "30 天" in tr.definition_note
 
 

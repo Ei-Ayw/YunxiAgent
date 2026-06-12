@@ -40,10 +40,10 @@ def resolve_time_range(expr: str) -> Optional[TimeRange]:
     e = expr.strip()
     anchor = TIME_ANCHOR
 
-    # 自然月 / 季度
+    # 自然月 / 季度 — review #5:基于 today() 计算,不再硬编码 2026 年
     if e in ("最近三个月", "近三个月", "近 3 个月"):
         return TimeRange(
-            start=date(2026, 3, 12), end=anchor,
+            start=anchor - timedelta(days=90), end=anchor,
             definition_note="最近三个月=从锚点往前 90 天(滚动 90 天),非自然月",
         )
     if e in ("最近一个月", "近一个月", "近 1 个月"):
@@ -52,24 +52,40 @@ def resolve_time_range(expr: str) -> Optional[TimeRange]:
             definition_note="最近一个月=滚动 30 天",
         )
     if e == "上月":
+        first_this_month = anchor.replace(day=1)
+        end_prev_month = first_this_month - timedelta(days=1)
+        start_prev_month = end_prev_month.replace(day=1)
         return TimeRange(
-            start=date(2026, 5, 1), end=date(2026, 5, 31),
-            definition_note="上月=2026 年 5 月(自然月)",
+            start=start_prev_month, end=end_prev_month,
+            definition_note="上月=自然月(锚点上月)",
         )
     if e in ("本月", "这个月"):
         return TimeRange(
-            start=date(2026, 6, 1), end=anchor,
-            definition_note="本月=2026 年 6 月(自然月,截至锚点)",
+            start=anchor.replace(day=1), end=anchor,
+            definition_note="本月=自然月,截至锚点",
         )
     if e in ("本季度", "这个季度"):
+        q_start_month = ((anchor.month - 1) // 3) * 3 + 1
         return TimeRange(
-            start=date(2026, 4, 1), end=date(2026, 6, 30),
-            definition_note="本季度=2026 Q2(自然季度)",
+            start=date(anchor.year, q_start_month, 1), end=anchor,
+            definition_note=f"本季度=自然季度(从 {q_start_month} 月 1 日到锚点)",
         )
     if e in ("上季度", "上个季度"):
+        import calendar
+        q_start_month = ((anchor.month - 1) // 3) * 3 + 1
+        prev_q_start_month = q_start_month - 3
+        prev_q_end_month = q_start_month - 1
+        if prev_q_start_month < 1:
+            return TimeRange(
+                start=date(anchor.year - 1, 10, 1),
+                end=date(anchor.year - 1, 12, 31),
+                definition_note="上季度=上一年 Q4(锚点跨年)",
+            )
+        _, last_day = calendar.monthrange(anchor.year, prev_q_end_month)
         return TimeRange(
-            start=date(2026, 1, 1), end=date(2026, 3, 31),
-            definition_note="上季度=2026 Q1(自然季度)",
+            start=date(anchor.year, prev_q_start_month, 1),
+            end=date(anchor.year, prev_q_end_month, last_day),
+            definition_note="上季度=自然季度(锚点上一季度)",
         )
     if e in ("最近7天", "近 7 天", "近一周"):
         return TimeRange(

@@ -2,7 +2,7 @@
 P13 retail 域 patch: 注入点,把 retail 域对象挂到 QueryContext。
 
 设计:
-  - is_retail_domain(domain): 判断是否走 retail 域
+  - is_retail_domain(domain): 单一可信域判定(review #8 反馈)
   - apply_retail_overrides(ctx): 把 retail 的 vocab/semantics/templates/presets
     引用挂到 ctx 实例上,供下游(IntentRouter / EntityExpander /
     PromptBuilder / ResponseRenderer)按需读取
@@ -19,12 +19,16 @@ from backend.text2sql.retrieval.context import QueryContext
 # ============== 域判定 ==============
 
 # 合法域白名单(后续加 retail 之外新域时改这里)
+# review #8:把所有 domain == "retail" 硬编码都改走 is_retail_domain,_VALID_DOMAINS
+# 真正生效(orchestrator / carry-over / template 路由均使用 is_retail_domain)。
 _VALID_DOMAINS = {"general", "retail"}
 
 
 def is_retail_domain(domain: Optional[str]) -> bool:
     """domain == "retail" 才走 retail 注入。None / "general" / 其它 → False。"""
     if not domain:
+        return False
+    if str(domain).lower() not in _VALID_DOMAINS:
         return False
     return str(domain).lower() == "retail"
 

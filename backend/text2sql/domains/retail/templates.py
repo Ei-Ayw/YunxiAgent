@@ -612,28 +612,45 @@ def _variant_for_template(t: RetailTemplate, n: int = 30) -> Iterator[Dict[str, 
             slots["brand_a"] = _RNG.choice(brand_pool)
             slots["brand_b"] = _RNG.choice(brand_pool)
 
-        # 拼 question
-        if t.intent_code == "retail_query_price":
-            question = f"{slots['model']} 多少钱"
+        # 拼 question — review 反馈:把硬编码 if/elif 改为模板可自描述,新增 6 个模板
+        # (recommend_by_price / product_compare / refund_status / refund_rate /
+        #  delivery_eta / product_rating) 也覆盖评测。slot_keys 决定走哪条拼法。
+        sku = slots.get("model", "iPhone 15 Pro")
+        k = slots.get("k", 10)
+        cat = slots.get("category", "手机")
+        if "model_a" in slots and "model_b" in slots:
+            question = f"{slots['model_a']} 和 {slots['model_b']} 区别"
+        elif t.intent_code == "retail_query_price":
+            question = f"{sku} 多少钱"
         elif t.intent_code == "retail_query_inventory":
-            question = f"{slots['model']} 库存"
+            question = f"{sku} 库存"
         elif t.intent_code == "retail_top_k_sales":
             tp = slots.get("time_phrase", "最近三个月")
-            question = f"{tp} 销量最高 {slots.get('k', 10)} 款 {slots.get('category', '手机')}"
+            question = f"{tp} 销量最高 {k} 款 {cat}"
         elif t.intent_code == "retail_top_k_cheap":
-            question = f"最便宜的 {slots.get('k', 10)} 款 {slots.get('category', '手机')}"
+            question = f"最便宜的 {k} 款 {cat}"
         elif t.intent_code == "retail_low_stock":
-            question = f"哪些商品库存少于 {slots.get('k', 10)}"
+            question = f"哪些商品库存少于 {k}"
         elif t.intent_code == "retail_recent_products":
-            question = f"最近上架的 {slots.get('category', '手机')}"
+            question = f"最近上架的 {cat}"
         elif t.intent_code == "retail_new_customers":
-            question = f"上月新增客户数"
+            question = "上月新增客户数"
         elif t.intent_code == "retail_top_aov":
-            question = f"客单价最高的前 {slots.get('k', 10)} 个客户"
+            question = f"客单价最高的前 {k} 个客户"
         elif t.intent_code == "retail_brand_compare":
-            question = f"{slots['brand_a']} 和 {slots['brand_b']} 销量对比"
+            question = f"{slots.get('brand_a', '小米')} 和 {slots.get('brand_b', '华为')} 销量对比"
         elif t.intent_code == "retail_price_range":
-            question = f"联想 {slots.get('category', '笔记本')} 价格 {slots['price_min']} 到 {slots['price_max']}"
+            question = f"联想 {cat} 价格 {slots.get('price_min', 3000)} 到 {slots.get('price_max', 5000)}"
+        elif t.intent_code == "retail_recommend_by_price":
+            question = f"{slots.get('target_price', 5000)} 块左右的{cat}推荐"
+        elif t.intent_code == "retail_refund_status":
+            question = "退款进度"
+        elif t.intent_code == "retail_refund_rate":
+            question = "最近一个月退款率"
+        elif t.intent_code == "retail_delivery_eta":
+            question = f"{sku} 什么时候到货"
+        elif t.intent_code == "retail_product_rating":
+            question = f"{sku} 评分"
         else:
             continue
 

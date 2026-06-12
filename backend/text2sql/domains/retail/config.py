@@ -7,7 +7,13 @@ from typing import Dict, List, Optional
 
 
 # ============== 时间锚点(所有相对时间按此算) ==============
-TIME_ANCHOR: date = date(2026, 6, 12)
+# review #5:TIME_ANCHOR 改为 today() 让"上月/本周/最近一周"等短语随时间滚动,
+# 避免 2026-06-12 之后永远返 5 月数据(原 issue:硬编码后所有相对时间错位)。
+def _today_anchor() -> date:
+    return date.today()
+
+
+TIME_ANCHOR: date = _today_anchor()
 
 
 # ============== 品牌池(50 个) ==============

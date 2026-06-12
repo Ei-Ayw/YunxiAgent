@@ -67,16 +67,9 @@ class RuleBasedGenerator:
             sql, params = self.renderer.render(
                 routing.template_signature, routing.extracted_slots
             )
-            # 把 :name 参数替换成字面量(同 orchestrator 的通用模板通道处理)
-            for k, v in (params or {}).items():
-                placeholder = f":{k}"
-                if isinstance(v, (int, float)):
-                    literal = str(v)
-                else:
-                    escaped = str(v).replace("'", "''")
-                    literal = f"'{escaped}'"
-                sql = sql.replace(placeholder, literal)
-            return sql
+            # review #4/#7:统一改用共享 helper
+            from backend.text2sql.sql_utils import literalize_params
+            return literalize_params(sql, params or {})
         except Exception as e:
             logger.warning(f"RuleBasedGenerator: render 失败({routing.template_signature.intent_code}),降级 mock: {e}")
             return await self.fallback.generate(prompt)

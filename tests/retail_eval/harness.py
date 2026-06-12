@@ -69,14 +69,9 @@ def _percentile(values: List[int], p: int) -> int:
 
 
 def _literal_sql(sql: str, params: Dict[str, Any]) -> str:
-    final = sql
-    for k, v in sorted((params or {}).items(), key=lambda kv: -len(kv[0])):
-        if isinstance(v, (int, float)):
-            literal = str(v)
-        else:
-            literal = "'" + str(v).replace("'", "''") + "'"
-        final = final.replace(f":{k}", literal)
-    return final
+    # review #4/#7:统一改用共享 helper
+    from backend.text2sql.sql_utils import literalize_params
+    return literalize_params(sql, params or {})
 
 
 async def evaluate_one_real(item: Dict[str, Any]) -> Dict[str, Any]:

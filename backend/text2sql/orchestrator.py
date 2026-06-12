@@ -234,7 +234,9 @@ class QueryOrchestrator:
             try:
                 query_context = await self.context_builder.build(normalized, domain=domain)
                 # P13: 零售域 patch — 注入 retail 域对象(vocab/semantics/templates)
-                if domain == "retail" and query_context is not None:
+                # review #8:统一改用 is_retail_domain,_VALID_DOMAINS 真成为单一可信清单
+                from backend.text2sql.domains.retail.patch import is_retail_domain
+                if is_retail_domain(domain) and query_context is not None:
                     try:
                         from backend.text2sql.domains.retail.patch import apply_retail_overrides
                         query_context = apply_retail_overrides(query_context)
@@ -284,7 +286,9 @@ class QueryOrchestrator:
                 return result
         else:
             # 无 context_builder 时,retail 域仍需要最小 QueryContext(让 _try_retail_template 能挂载 retail_templates)
-            if domain == "retail" and query_context is None:
+            # review #8:统一改用 is_retail_domain
+            from backend.text2sql.domains.retail.patch import is_retail_domain
+            if is_retail_domain(domain) and query_context is None:
                 from backend.text2sql.retrieval.context import QueryContext
                 from backend.text2sql.domains.retail.patch import apply_retail_overrides
                 try:
@@ -526,7 +530,11 @@ class QueryOrchestrator:
 
         Returns: (rewritten_question, carry_over_dict or None)
         """
-        if not session_id or domain != "retail":
+        if not session_id:
+            return question, None
+        # review #8:统一改用 is_retail_domain
+        from backend.text2sql.domains.retail.patch import is_retail_domain
+        if not is_retail_domain(domain):
             return question, None
         last = self._session_context.get(session_id)
         if not last:
@@ -722,7 +730,11 @@ class QueryOrchestrator:
         命中 → 渲染 SQL, 走 channel="template" + retail 路径 (调 T6 patch 注入的对象)。
         不命中或 ctx 不带 retail 增强 → 返回 None (降级到通用 IntentRouter)。
         """
-        if query_context is None or getattr(query_context, "domain", "general") != "retail":
+        if query_context is None:
+            return None
+        # review #8:统一改用 is_retail_domain
+        from backend.text2sql.domains.retail.patch import is_retail_domain
+        if not is_retail_domain(getattr(query_context, "domain", None)):
             return None
         retail_templates_mod = getattr(query_context, "retail_templates", None)
         if retail_templates_mod is None:
@@ -738,17 +750,9 @@ class QueryOrchestrator:
                 return None
             slots = extract_slots(question) if extract_slots else {}
             sql_str, params = render_to_sql(tpl, slots=slots)
-            # 把 :name 参数替换成 SQL 字面量:字符串需加单引号 + 转义,int 直接格式
-            # 注意:按 key 长度倒序排,避免 :model 替换时误伤 :model_like
-            final = sql_str
-            for k, v in sorted((params or {}).items(), key=lambda kv: -len(kv[0])):
-                placeholder = f":{k}"
-                if isinstance(v, (int, float)):
-                    literal = str(v)
-                else:
-                    escaped = str(v).replace("'", "''")
-                    literal = f"'{escaped}'"
-                final = final.replace(placeholder, literal)
+            # review #4/#7:统一改用共享 helper,避免 3 处实现漂移
+            from backend.text2sql.sql_utils import literalize_params
+            final = literalize_params(sql_str, params or {})
             from backend.text2sql.intent.router import RoutingResult
             return final, "retail_template", RoutingResult(
                 channel="template",
