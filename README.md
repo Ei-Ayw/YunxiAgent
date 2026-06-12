@@ -9,7 +9,7 @@
 - 🧠 **三层记忆** — PostgreSQL(持久化) + Redis(session cache / 限流 / 幂等) + Elasticsearch(历史记忆 BM25 + 向量)
 - 🔌 **MCP 工具** — 通过 `data/mcp.json` 配置 stdio 子进程，Agent 自动发现并调用
 - 📚 **语义化技能** — 把 `data/skills/<name>/SKILL.md` 装入系统提示词
-- 🗄️ **NL2SQL 数据查询** — 自然语言→SQL→执行→结果格式化，含 Schema 自动推断、安全只读执行、数据深度分析两步 Agent 管线
+- 🗄️ **Text-to-SQL 数据查询** — 独立 `backend/text2sql/` 子系统(7 步链路 + Graph + 意图路由 + 3B 4-bit MLX + 11 规则校验 + 只读执行),ChatView 顶部 Tab 切换交互
 - 🛡 **生产中间件** — RequestId 注入、Idempotency 5min TTL、RateLimit 60 req/min、CircuitBreaker 30s open
 - 📊 **Langfuse 可观测性** — 全链路 trace + token + cost(配齐 4 个 env 才启用)
 - 📨 **Kafka 异步归档** — 对话写完异步落 ES，前端零等待
@@ -101,10 +101,12 @@ flowchart LR
   Memory -->|ES 检索| Elasticsearch
   Orchestrator --> Tools[10 内置工具 + MCP]
   Orchestrator --> Langfuse[(Langfuse Cloud)]
-  Orchestrator --> NL2SQL[NL2SQL 引擎]
-  NL2SQL --> SchemaMgr[Schema 推断 + Redis 缓存]
-  NL2SQL --> SQLExec[安全只读 SQL 执行器]
-  NL2SQL --> Analysis[数据深度分析<br/>两步 Agent 管线]
+  Orchestrator --> T2SQL[Text-to-SQL 子系统<br/>backend/text2sql/]
+  T2SQL --> Graph[Schema Graph<br/>混合召回 + 路径规划]
+  T2SQL --> Intent[意图路由<br/>20 模板高频通道]
+  T2SQL --> MLX[3B 4-bit MLX 推理<br/>+ Mock fallback]
+  T2SQL --> Guard[SQL 安全 11 规则<br/>+ EXPLAIN 成本]
+  T2SQL --> RO[只读执行<br/>SET READ ONLY]
   Embed[智谱 embedding-3] -->|2048 维| ES
   Kafka[Kafka Archive Worker] -.->|异步归档| ES
   KafkaUI[Kafka UI :18080] -.->|观察| Kafka
@@ -116,33 +118,34 @@ flowchart LR
 2. FastAPI 中间件链:RequestId → Idempotency → RateLimit → CircuitBreaker
 3. 编排器从三层记忆拼上下文(系统提示词 + skill + 短期 session cache + 长期 ES 检索)
 4. MiniMax-M3 流式返回 → SSE 事件推前端(`text` / `trace` / `tool_result` / `status` / `metrics`)
-5. 若触发 NL2SQL: 推断表 → Schema → 生成 SQL → 安全校验 → 只读执行 → 结果格式化 → (可选)数据深度分析
+5. 若 LLM 决策需查询数据: 调 nl2sql 工具(系统提示词约束,不走 mcp__sqlite)→ 推断表 → Schema Graph → 合法 Join → MLX 生成 SQL → 11 规则 AST 校验 → 只读执行 → 客服回复;深层分析走 data_analysis 双 Agent(理解 + 洞察)
 6. Langfuse 记录 trace + token + cost
 7. 写消息到 PG(session 行 + messages 行)
 8. Kafka 异步归档到 ES(`memory.archive` topic)
 
 ---
 
-## 内置工具(10 个)
+## 内置工具(8 个)
 
-| 工具名 | 类 | 说明 |
-|--------|-----|------|
-| `nl2sql` | NL2SQLTool | 自然语言→SQL→执行→结果表格+摘要 |
-| `data_analysis` | DataAnalysisTool | 查询数据两步深度分析(统计摘要→业务洞察) |
-| `web_search` | WebSearchTool | 智谱 Web Search API 联网搜索 |
-| `get_system_time` | DateTimeTool | 获取当前系统时间 |
-| `get_dev_standards` | DevGuideTool | 获取项目开发规范手册 |
-| `update_user_memory` | UpdateUserMemoryTool | 更新用户长期记忆摘要 |
-| `search_history` | SearchHistoryTool | 搜索用户历史对话记忆 |
-| `knowledge_base` | KnowledgeBaseTool | 知识库 RAG 查询 |
-| `list_loaded_skills` | ListLoadedSkillsTool | 列出已加载语义化技能 |
-| `load_skill_context` | LoadSkillContextTool | 动态加载技能上下文 |
+| 工具名 | 文件 | 说明 |
+|--------|------|------|
+| `web_search` | `search_tools.py` | 智谱 Web Search API 联网搜索 |
+| `get_system_time` | `system_tools.py` | 获取当前系统时间 |
+| `get_dev_standards` | `dev_tools.py` | 获取项目开发规范手册 |
+| `update_user_memory` | `memory_tools.py` | 更新用户长期记忆摘要 |
+| `search_history` | `memory_tools.py` | 搜索用户历史对话记忆 |
+| `knowledge_base` | `rag_tools.py` | 知识库 RAG 查询 |
+| `list_loaded_skills` | `skill_tools.py` | 列出已加载语义化技能 |
+| `load_skill_context` | `skill_tools.py` | 动态加载技能上下文 |
+
+中间件:`registry_v2.py`(包装 + 重试/熔断/执行记录)、`retry.py`、`circuit_breaker.py`、`execution_record.py`(由 registry_v2 自动装配,不是独立工具)。
 
 > ⚠️ `SystemShellTool`(execute_shell)已因 RCE 安全风险**彻底删除**。如需服务器命令能力须走白名单+审批流程。
+> 🗄️ `NL2SQLTool` / `DataAnalysisTool` 已升级为独立 `backend/text2sql/` 子系统,不再走 FC 工具调用,而是 ChatView 顶部 Tab 切到 Text-to-SQL 页直接交互(`/api/v1/t2sql/*` 5 端点)。
 
 ---
 
-## API 端点(共 21 个)
+## API 端点(共 24 个)
 
 所有 `/api/v1/*` 端点都需要 `Authorization: Bearer <JWT>` 头(除了 `auth/register` / `auth/login` 与 `/docs` / `/openapi.json`)。JWT 通过 `POST /api/v1/auth/login` 获取。
 
@@ -167,6 +170,11 @@ flowchart LR
 | chat | POST | /api/v1/chat/stream | **SSE 流式对话**(核心接口) |
 | chat | GET | /api/v1/chat/session/{session_id}/feedback | 获取会话反馈记录 |
 | chat | POST | /api/v1/chat/session/{session_id}/feedback | 提交反馈(rating + comment + trace_id) |
+| t2sql | POST | /api/v1/t2sql/query | 同步查询(返回 SQL + 结果 + 摘要) |
+| t2sql | POST | /api/v1/t2sql/stream | **SSE 流式查询**(状态机中间态) |
+| t2sql | POST | /api/v1/t2sql/feedback | 提交 T2SQL 反馈 |
+| t2sql | GET | /api/v1/t2sql/health | T2SQL 子系统健康检查 |
+| t2sql | GET | /api/v1/t2sql/metrics | T2SQL 指标(Prometheus 格式) |
 | misc | GET | /docs | FastAPI Swagger UI |
 | misc | GET | /openapi.json | OpenAPI schema |
 
@@ -189,7 +197,7 @@ flowchart LR
 | SettingsDrawer | `components/layout/` | 设置抽屉 |
 | SkillMarket | `components/layout/` | 技能市场 + MCP 状态面板 |
 | SystemHealth | `components/layout/` | 系统健康状态展示 |
-| UserSwitcher | `components/layout/` | 用户切换(多身份支持) |
+| UserSwitcher | `components/layout/` | 用户菜单(头像 + 登出,注册入口已合并到 LoginView) |
 
 ---
 
@@ -257,19 +265,7 @@ yunxiAgent/
 
 ---
 
-## NL2SQL 子系统
-
-自然语言→SQL→结果 的完整管线，安全优先设计：
-
-| 模块 | 说明 |
-|------|------|
-| **SchemaManager** | 从 PG `information_schema` 动态读取表结构，缓存到 Redis(TTL 5min)，关键词匹配推断涉及表 |
-| **NL2SQLEngine** | 单轮编排: 推断表→Schema→LLM 生成 SQL→执行→格式化，支持流式中间过程输出 |
-| **SQLExecutor** | 安全执行: DML/DDL 黑名单拦截 + `SET TRANSACTION READ ONLY` + LIMIT 保护(1000行) + 超时 30s + 列数上限 50 |
-| **NL2SQLTool** | FC 注册入口，LLM 通过 `nl2sql(question, tables?)` 调用 |
-| **DataAnalysisTool** | 两步 Agent 箋: Step1 统计摘要(快速模型) → Step2 业务洞察(深度模型) |
-
-### Text-to-SQL 子系统(`backend/text2sql/`,P6-P12 新交付)
+## Text-to-SQL 子系统(`backend/text2sql/`,P6-P12 交付)
 
 7 步链路:实体识别 → Schema Graph 检索 → 合法 Join 规划 → SQL 生成(3B 4-bit MLX)→ SQL 安全校验(11 规则)→ EXPLAIN 成本检查 → 只读执行(`SET TRANSACTION READ ONLY`)→ 客服回复。**意图路由**(20 模板覆盖 20-40% 流量,≤500ms 跳过模型)+ 一次修复 + 降级链路。
 
@@ -359,8 +355,8 @@ Text-to-SQL 子系统(P6-P12)已完整交付。P12 验收配套:
 | MCP 工具没显示 | 检查 `data/mcp.json` 配置，日志看 `mcp_manager.initialize_all` |
 | Kafka 不归档 | `KAFKA_ENABLED=true` 且 Kafka 容器 healthy；Kafka-UI :18080 观察 |
 | Langfuse 无 trace | 检查 4 个 env 是否全设；启动日志会显示 `Langfuse 初始化完成` / `no-op` |
-| NL2SQL 返回空结果 | 检查 SchemaManager 日志是否成功加载表结构；Redis 缓存是否过期 |
-| NL2SQL 执行被拦截 | SQL 含 DML/DDL 关键词被黑名单拦截；只允许 SELECT/WITH 起始 |
+| T2SQL 返回空结果 | 检查 Graph 日志(混合召回+路径规划);`scripts/build_graph.py` 是否跑过;`kg_node` / `business_metric` 表是否有数据 |
+| T2SQL 执行被拦截 | SQL 含 DML/DDL 关键词被黑名单拦截；只允许 SELECT/WITH 起始(11 规则见 `backend/text2sql/guard/`) |
 | `MiniMax HTTP 400 unknown model` | DEFAULT_MODEL 配错，应该 `MiniMax-M3` |
 | `sniffio / pyyaml / multipart / greenlet` ImportError | 装 venv 后漏装隐式依赖，见"快速开始 step 3" |
 
