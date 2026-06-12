@@ -277,22 +277,21 @@ def _make_name(brand: str, series: str, model: str, spec: str, color: str, bundl
     return " ".join(parts)
 
 
-def _rand_date(rng: np.random.Generator, days_back: int = 1095) -> str:
-    """近 N 天内的随机日期(ISO 格式)"""
+def _rand_date(rng: np.random.Generator, days_back: int = 1095):
+    """近 N 天内的随机 date 对象(asyncpg 需要 date/datetime,不能用 ISO 字符串)。"""
     from datetime import date, timedelta
     base = date(2026, 6, 1)
-    d = base - timedelta(days=int(rng.integers(0, days_back)))
-    return d.isoformat()
+    return base - timedelta(days=int(rng.integers(0, days_back)))
 
 
-def _rand_ts(rng: np.random.Generator, days_back: int = 1095) -> str:
+def _rand_ts(rng: np.random.Generator, days_back: int = 1095):
+    """近 N 天内的随机 datetime 对象。"""
     from datetime import datetime, timedelta
     base = datetime(2026, 6, 1, 12, 0, 0)
-    delta = timedelta(
+    return base - timedelta(
         days=int(rng.integers(0, days_back)),
         seconds=int(rng.integers(0, 86400)),
     )
-    return (base - delta).isoformat(sep=" ")
 
 
 # ============= EAV 文本值候选 =============

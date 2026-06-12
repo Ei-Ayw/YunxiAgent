@@ -301,19 +301,30 @@ class SqlGlotValidator:
     def _check_functions(self, tree: Any, exp: Any) -> tuple:
         """函数必须在 allowed_functions。"""
         # 抓所有 Func 节点(Anonymous 是 Func 子类,Sum/Count/Max/Min/Avg 也都是)
+        # 非真函数的逻辑节点(And/Or/Not/EQ/Like 等)需要先过滤
+        _LOGICAL_NODE_NAMES = {
+            "AND", "OR", "NOT", "IS", "IN", "BETWEEN", "CASE", "WHEN", "THEN",
+            "ELSE", "END", "EQ", "NEQ", "LT", "LTE", "GT", "GTE", "LIKE",
+            "ILIKE", "ISNULL", "NOTNULL", "DISTINCT", "STAR", "ALIAS", "COLUMN",
+            "IDENTIFIER", "LITERAL", "TABLE", "TABLEALIAS", "FROM", "WHERE",
+            "SELECT", "GROUP", "ORDER", "LIMIT", "OFFSET", "JOIN", "UNION",
+            "INTERSECT", "EXCEPT", "SUBQUERY", "HAVING", "WITH", "NEG",
+        }
         for f in tree.find_all(exp.Func):
-            # 取出 SQL 名 — 对于 Anonymous 是 f.this,对于 Sum/Count 是 class 名
+            # 优先用类名判断,避免 f.sql() 渲染整段表达式
+            type_name = type(f).__name__.upper()
+            if type_name in _LOGICAL_NODE_NAMES:
+                continue
+            # 再 fallback 到 sql 名(取第一个 token)
             sql_name = ""
             try:
                 rendered = f.sql(dialect="postgres")
-                sql_name = rendered.split("(")[0].strip().upper()
+                sql_name = rendered.split("(")[0].strip().split()[0].upper() if "(" in rendered else rendered.strip().upper().split()[0]
             except Exception:
                 pass
             if not sql_name:
-                # fallback:用类名
-                sql_name = type(f).__name__.upper()
-            # 过滤掉一些 sqlglot 内部标记(不是真函数)
-            if sql_name in ("AND", "OR", "NOT", "IS", "IN", "BETWEEN", "CASE", "WHEN", "THEN", "ELSE", "END"):
+                sql_name = type_name
+            if sql_name in _LOGICAL_NODE_NAMES:
                 continue
             if sql_name not in self.allowed_functions:
                 return (False, f"函数 '{sql_name}' 不在白名单中")

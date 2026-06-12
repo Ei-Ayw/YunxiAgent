@@ -272,7 +272,21 @@ class QueryOrchestrator:
                 await self._on_finish(result, request_id, user_id, session_id)
                 return result
         else:
-            # mock: no graph
+            # 无 context_builder 时,retail 域仍需要最小 QueryContext(让 _try_retail_template 能挂载 retail_templates)
+            if domain == "retail" and query_context is None:
+                from backend.text2sql.retrieval.context import QueryContext
+                from backend.text2sql.domains.retail.patch import apply_retail_overrides
+                try:
+                    query_context = QueryContext(
+                        original_question=normalized,
+                        normalized_question=normalized,
+                        domain="retail",
+                    )
+                    query_context = apply_retail_overrides(query_context)
+                    logger.info("Orchestrator: retail 域构建最小 QueryContext (无 context_builder 降级)")
+                except Exception as e:
+                    logger.warning(f"Orchestrator: 最小 retail context 构造失败: {e}")
+                    query_context = None
             result.state = State.GRAPH_PLANNED.value
         latency["graph_ms"] = round((time.perf_counter() - t0) * 1000, 2)
 
@@ -485,6 +499,11 @@ class QueryOrchestrator:
         意图路由 + SQL 生成。
         Returns: (sql, channel, routing_result)
         """
+        # 0) P13 retail 域: 先看 retail 模板(直接调 match_template, 不走通用 IntentRouter)
+        retail_routing = self._try_retail_template(question, query_context)
+        if retail_routing is not None:
+            return retail_routing
+
         # 1) 路由
         routing: Optional[RoutingResult] = None
         if query_context is not None:
@@ -537,11 +556,15 @@ class QueryOrchestrator:
     ) -> tuple:
         """
         SqlGlotValidator + ExplainChecker。
-        模板通道不跑 EXPLAIN(模板 SQL 已可信;但本期为了安全也跑一次,cap 50ms)
+        模板通道(retail_template / template)跳过 EXPLAIN — 模板 SQL 已预审核,
+        避免 plan_nested 等启发式误伤合法多表 JOIN。
         """
         validation = self.validator.validate(sql)
         if not validation.valid:
             return validation, ExplainResult(acceptable=False, reject_reason=validation.error_type or "rejected")
+        if channel in ("retail_template", "template"):
+            # 模板通道:EXPLAIN 跳过,标记为可接受
+            return validation, ExplainResult(acceptable=True, plan_summary="template_skip_explain")
         explain = await self.explain_checker.check(validation.sanitized_sql)
         return validation, explain
 
@@ -575,6 +598,51 @@ class QueryOrchestrator:
     def _empty_routing() -> RoutingResult:
         from backend.text2sql.intent.router import RoutingResult
         return RoutingResult(channel="model", reason="no_routing")
+
+    def _try_retail_template(
+        self, question: str, query_context: Optional[QueryContext]
+    ) -> Optional[tuple]:
+        """
+        P13 retail 域: 直接调 domains/retail.templates.match_template。
+        命中 → 渲染 SQL, 走 channel="template" + retail 路径 (调 T6 patch 注入的对象)。
+        不命中或 ctx 不带 retail 增强 → 返回 None (降级到通用 IntentRouter)。
+        """
+        if query_context is None or getattr(query_context, "domain", "general") != "retail":
+            return None
+        retail_templates_mod = getattr(query_context, "retail_templates", None)
+        if retail_templates_mod is None:
+            return None
+        try:
+            match_template = getattr(retail_templates_mod, "match_template", None)
+            render_to_sql = getattr(retail_templates_mod, "render_to_sql", None)
+            extract_slots = getattr(retail_templates_mod, "extract_slots", None)
+            if match_template is None or render_to_sql is None:
+                return None
+            tpl = match_template(question)
+            if tpl is None:
+                return None
+            slots = extract_slots(question) if extract_slots else {}
+            sql_str, params = render_to_sql(tpl, slots=slots)
+            # 把 :name 参数替换成 SQL 字面量:字符串需加单引号 + 转义,int 直接格式
+            # 注意:按 key 长度倒序排,避免 :model 替换时误伤 :model_like
+            final = sql_str
+            for k, v in sorted((params or {}).items(), key=lambda kv: -len(kv[0])):
+                placeholder = f":{k}"
+                if isinstance(v, (int, float)):
+                    literal = str(v)
+                else:
+                    escaped = str(v).replace("'", "''")
+                    literal = f"'{escaped}'"
+                final = final.replace(placeholder, literal)
+            from backend.text2sql.intent.router import RoutingResult
+            return final, "retail_template", RoutingResult(
+                channel="template",
+                reason=f"retail:{tpl.intent_code}",
+                candidate_intents=[tpl.intent_code],
+            )
+        except Exception as e:
+            logger.warning(f"Orchestrator: retail 模板匹配失败(降级 model): {e}")
+            return None
 
     # ==================================================================
     # 收尾

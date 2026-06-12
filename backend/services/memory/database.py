@@ -88,6 +88,8 @@ class Database:
         async with self.session_factory() as session:
             async with session.begin():
                 result = await session.execute(text(sql), params)
+                if not result.returns_rows:
+                    return []
                 return [dict(row) for row in result.mappings()]
 
     async def fetch_all(self, sql: str, params: dict = {}) -> List[Dict[str, Any]]:

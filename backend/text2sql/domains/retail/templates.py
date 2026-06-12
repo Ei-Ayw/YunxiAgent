@@ -46,7 +46,7 @@ class RetailTemplate:
 
 # ============== 槽位抽取 ==============
 _SLOT_PATTERNS = {
-    "k": re.compile(r"(?:前|最高|最低|便宜|热销|最多|最少)\s*(\d+)\s*(?:个|款|名|名商品)?", re.UNICODE),
+    "k": re.compile(r"(?:前|最高|最低|便宜|热销|最多|最少)\s*(\d+)\s*(?:个|款|名|名商品)?|(\d+)\s*(?:个|款|名|名商品)", re.UNICODE),
     "price_min": re.compile(r"(?:价格|售价|卖)\s*(\d+)(?:\s*元)?\s*(?:到|至|～|\-)\s*(\d+)", re.UNICODE),
     "category": re.compile(r"(手机|电脑|笔记本|家电|服装|美妆|食品|鞋包|平板|电视|空调|冰箱|洗衣机|相机|耳机)", re.UNICODE),
     "time_phrase": re.compile(r"(最近\s*3?\s*个月|最近\s*3?\s*个月|最近一个月|最近30天|最近7天|上月|本月|本季度|上季度|近一周|近 7 天|近 30 天)", re.UNICODE),
@@ -54,10 +54,14 @@ _SLOT_PATTERNS = {
 }
 
 
-def _extract_slots(question: str) -> Dict[str, Any]:
+def extract_slots(question: str) -> Dict[str, Any]:
     slots: Dict[str, Any] = {}
     if m := _SLOT_PATTERNS["k"].search(question):
-        slots["k"] = int(m.group(1))
+        # 第一个或第二个 group 可能是数字
+        for g in (m.group(1), m.group(2)):
+            if g and g.isdigit():
+                slots["k"] = int(g)
+                break
     if m := _SLOT_PATTERNS["price_min"].search(question):
         slots["price_min"] = int(m.group(1))
         slots["price_max"] = int(m.group(2))
@@ -321,6 +325,10 @@ def render_to_sql(template: RetailTemplate, slots: Optional[Dict[str, Any]] = No
     """
     slots = slots or {}
     params: Dict[str, Any] = {}
+    # 通用默认值:无 category 时 cat_like 兜底为 '%' (匹配所有),无 model 时也兜底
+    params["cat_like"] = "%"
+    params["model"] = ""
+    params["model_like"] = "%%"
     # 模型/类别参数化
     if "model" in slots:
         params["model"] = slots["model"]
@@ -329,21 +337,34 @@ def render_to_sql(template: RetailTemplate, slots: Optional[Dict[str, Any]] = No
         params["cat_like"] = f"%{slots['category']}%"
     if "k" in slots:
         params["k"] = int(slots["k"])
+    else:
+        params["k"] = 10  # 默认 top 10
     if "n" in slots:
         params["n"] = int(slots["n"])
+    else:
+        params["n"] = 10  # 默认 10 件
     if "price_min" in slots:
         params["price_min"] = int(slots["price_min"])
     if "price_max" in slots:
         params["price_max"] = int(slots["price_max"])
     if "brand_a" in slots:
         params["brand_a"] = slots["brand_a"]
+    else:
+        params["brand_a"] = ""
     if "brand_b" in slots:
         params["brand_b"] = slots["brand_b"]
+    else:
+        params["brand_b"] = ""
     if "time_range" in slots:
         tr: TimeRange = slots["time_range"]
         params["time_range_start"] = tr.start.isoformat()
         params["time_range_end"] = tr.end.isoformat()
         params["since"] = tr.start.isoformat()
+    else:
+        # 默认 1970-至今(等于无时间过滤)
+        params["time_range_start"] = "1970-01-01"
+        params["time_range_end"] = "2099-12-31"
+        params["since"] = "1970-01-01"
     sql = template.render_sql(slots, params)
     return sql, params
 
