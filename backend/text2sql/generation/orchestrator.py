@@ -537,3 +537,19 @@ async def run_generation(
     stats["elapsed_sec"] = round(dt, 2)
     logger.info(fmt_track("P7", f"========== 完成 tier={tier.value} 耗时 {dt:.1f}s =========="))
     return stats
+
+
+# ============== 零售域入口(P13) ==============
+async def run_retail(scale: str = "retail_1M") -> Dict:
+    """
+    零售域数据生成入口: 读 T2SQL_GEN_SCALE, 复用现有 generation/* 跑 FULL 档。
+    跑前确保 DB 干净(可调 _clear_business_tables)。
+    返回: {products, orders, ...} 行数字典。
+    """
+    from backend.text2sql.generation.retail_preset import build_retail_preset, env_scale
+    # 优先用显式参数,否则读环境变量
+    effective_scale = scale or env_scale()
+    preset = build_retail_preset(effective_scale)
+    tier = preset.tier or GenerationTier.FULL
+    # 复用现有 run_generation(走 TIER 档)
+    return await run_generation(tier=tier)
