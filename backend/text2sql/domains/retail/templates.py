@@ -1,0 +1,428 @@
+"""
+零售域模板/DSL:10+ 高频句式 + SQL 生成 + 评测题合成。
+
+设计:
+  - 每个 RetailTemplate = intent_code + 正则 + 槽位 + render 函数
+  - 匹配: 顺序遍历零售模板(只对零售域 question),第一个命中 → 返回
+  - 评测题合成: 每个模板生成 N 个变体(参数化), 拼成 300 题 golden 数据集
+  - 模板 SQL 命名规范: 实际表名用 retail_config.*_table,不硬编码
+
+Py3.9 兼容: 全 Optional[X]
+"""
+from __future__ import annotations
+
+import random
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+
+from backend.text2sql.domains.retail.config import retail_config
+from backend.text2sql.domains.retail.semantics import (
+    MetricDef,
+    resolve_inventory_metric,
+    resolve_sales_metric,
+    resolve_time_range,
+    TimeRange,
+)
+from backend.text2sql.domains.retail.vocab import match_model
+
+
+# ============== 模板定义 ==============
+@dataclass
+class RetailTemplate:
+    intent_code: str
+    patterns: List[str]                          # 匹配正则(任一命中)
+    slot_keys: List[str]                         # 期望抽出的槽位
+    render_sql: Callable[[Dict[str, Any], Dict[str, Any]], str]  # (slots, params) -> SQL
+    description: str = ""
+    fast_path: bool = True                       # 模板通道 = A 通道
+    category: str = "general"                    # 评测分类
+
+    @property
+    def slots(self) -> List[str]:
+        """Alias for slot_keys(测试代码用 t.slots)。"""
+        return self.slot_keys
+
+
+# ============== 槽位抽取 ==============
+_SLOT_PATTERNS = {
+    "k": re.compile(r"(?:前|最高|最低|便宜|热销|最多|最少)\s*(\d+)\s*(?:个|款|名|名商品)?", re.UNICODE),
+    "price_min": re.compile(r"(?:价格|售价|卖)\s*(\d+)(?:\s*元)?\s*(?:到|至|～|\-)\s*(\d+)", re.UNICODE),
+    "category": re.compile(r"(手机|电脑|笔记本|家电|服装|美妆|食品|鞋包|平板|电视|空调|冰箱|洗衣机|相机|耳机)", re.UNICODE),
+    "time_phrase": re.compile(r"(最近\s*3?\s*个月|最近\s*3?\s*个月|最近一个月|最近30天|最近7天|上月|本月|本季度|上季度|近一周|近 7 天|近 30 天)", re.UNICODE),
+    "model": re.compile(r"([A-Za-z一-龥0-9 ]{3,40}?(?:Pro|Plus|Max|Ultra|14|15|16|17)?)", re.UNICODE),
+}
+
+
+def _extract_slots(question: str) -> Dict[str, Any]:
+    slots: Dict[str, Any] = {}
+    if m := _SLOT_PATTERNS["k"].search(question):
+        slots["k"] = int(m.group(1))
+    if m := _SLOT_PATTERNS["price_min"].search(question):
+        slots["price_min"] = int(m.group(1))
+        slots["price_max"] = int(m.group(2))
+    if m := _SLOT_PATTERNS["category"].search(question):
+        slots["category"] = m.group(1)
+    if m := _SLOT_PATTERNS["time_phrase"].search(question):
+        slots["time_phrase"] = m.group(1)
+        tr = resolve_time_range(m.group(1))
+        if tr:
+            slots["time_range"] = tr
+    # 型号识别
+    for m in _SLOT_PATTERNS["model"].finditer(question):
+        matched = match_model(m.group(1).strip())
+        if matched:
+            slots["model"] = matched
+            break
+    return slots
+
+
+# ============== 模板 SQL 渲染器 ==============
+def _render_price(slots: Dict, params: Dict) -> str:
+    """单品价格。"""
+    return (
+        f"SELECT p.product_id, p.product_name, p.sale_price AS price\n"
+        f"FROM {retail_config.product_table} p\n"
+        f"WHERE p.short_name = :model OR p.product_name LIKE :model_like\n"
+        f"LIMIT 100;"
+    )
+
+
+def _render_inventory(slots: Dict, params: Dict) -> str:
+    return (
+        f"SELECT p.product_id, p.product_name, COALESCE(SUM(i.available_quantity), 0) AS available_qty\n"
+        f"FROM {retail_config.product_table} p\n"
+        f"LEFT JOIN {retail_config.inventory_table} i ON i.product_id = p.product_id\n"
+        f"WHERE p.short_name = :model OR p.product_name LIKE :model_like\n"
+        f"GROUP BY p.product_id, p.product_name\n"
+        f"LIMIT 100;"
+    )
+
+
+def _render_top_k_sales(slots: Dict, params: Dict) -> str:
+    k = slots.get("k", 10)
+    tr = slots.get("time_range")
+    if tr is None:
+        # 默认最近三个月
+        tr = resolve_time_range("最近三个月")
+    time_filter = (
+        f"AND o.paid_at BETWEEN '{tr.start.isoformat()}' AND '{tr.end.isoformat()}'"
+        if tr else ""
+    )
+    return (
+        f"SELECT p.product_id, p.product_name, SUM(oi.quantity) AS sold_qty\n"
+        f"FROM {retail_config.order_item_table} oi\n"
+        f"JOIN {retail_config.order_table} o ON o.order_id = oi.order_id\n"
+        f"JOIN {retail_config.product_table} p ON p.product_id = oi.product_id\n"
+        f"WHERE o.order_status IN ('PAID', 'SHIPPED', 'COMPLETED') {time_filter}\n"
+        f"  AND p.short_name LIKE :cat_like\n"
+        f"GROUP BY p.product_id, p.product_name\n"
+        f"ORDER BY sold_qty DESC\n"
+        f"LIMIT :k;"
+    )
+
+
+def _render_top_k_cheap(slots: Dict, params: Dict) -> str:
+    k = slots.get("k", 10)
+    return (
+        f"SELECT p.product_id, p.product_name, p.sale_price AS price\n"
+        f"FROM {retail_config.product_table} p\n"
+        f"WHERE p.short_name LIKE :cat_like\n"
+        f"ORDER BY p.sale_price ASC\n"
+        f"LIMIT :k;"
+    )
+
+
+def _render_low_stock(slots: Dict, params: Dict) -> str:
+    n = slots.get("k", 10)   # 复用 k slot
+    return (
+        f"SELECT p.product_id, p.product_name, COALESCE(SUM(i.available_quantity), 0) AS qty\n"
+        f"FROM {retail_config.product_table} p\n"
+        f"LEFT JOIN {retail_config.inventory_table} i ON i.product_id = p.product_id\n"
+        f"GROUP BY p.product_id, p.product_name\n"
+        f"HAVING COALESCE(SUM(i.available_quantity), 0) < :n\n"
+        f"ORDER BY qty ASC\n"
+        f"LIMIT 100;"
+    )
+
+
+def _render_recent_products(slots: Dict, params: Dict) -> str:
+    return (
+        f"SELECT p.product_id, p.product_name, p.launch_date\n"
+        f"FROM {retail_config.product_table} p\n"
+        f"WHERE p.short_name LIKE :cat_like\n"
+        f"  AND p.launch_date >= :since\n"
+        f"ORDER BY p.launch_date DESC\n"
+        f"LIMIT 100;"
+    )
+
+
+def _render_new_customers(slots: Dict, params: Dict) -> str:
+    tr = slots.get("time_range") or resolve_time_range("上月")
+    return (
+        f"SELECT COUNT(*) AS new_customers\n"
+        f"FROM {retail_config.customer_table} c\n"
+        f"WHERE c.registered_at BETWEEN '{tr.start.isoformat()}' AND '{tr.end.isoformat()}';"
+    )
+
+
+def _render_top_customers_aov(slots: Dict, params: Dict) -> str:
+    k = slots.get("k", 10)
+    return (
+        f"SELECT c.customer_id, c.customer_name, AVG(o.total) AS avg_total\n"
+        f"FROM {retail_config.customer_table} c\n"
+        f"JOIN {retail_config.order_table} o ON o.customer_id = c.customer_id\n"
+        f"WHERE o.order_status IN ('PAID', 'SHIPPED', 'COMPLETED')\n"
+        f"GROUP BY c.customer_id, c.customer_name\n"
+        f"ORDER BY avg_total DESC\n"
+        f"LIMIT :k;"
+    )
+
+
+def _render_brand_compare(slots: Dict, params: Dict) -> str:
+    """品牌对比: {品牌A} 和 {品牌B} {时间} 销量对比。"""
+    tr = slots.get("time_range") or resolve_time_range("最近三个月")
+    time_filter = (
+        f"AND o.paid_at BETWEEN '{tr.start.isoformat()}' AND '{tr.end.isoformat()}'"
+        if tr else ""
+    )
+    return (
+        f"SELECT b.brand_id, b.brand_name, SUM(oi.quantity) AS sold_qty\n"
+        f"FROM {retail_config.order_item_table} oi\n"
+        f"JOIN {retail_config.order_table} o ON o.order_id = oi.order_id\n"
+        f"JOIN {retail_config.product_table} p ON p.product_id = oi.product_id\n"
+        f"JOIN brand b ON b.brand_id = p.brand_id\n"
+        f"WHERE o.order_status IN ('PAID', 'SHIPPED', 'COMPLETED') {time_filter}\n"
+        f"  AND b.brand_name IN (:brand_a, :brand_b)\n"
+        f"GROUP BY b.brand_id, b.brand_name\n"
+        f"ORDER BY sold_qty DESC\n"
+        f"LIMIT 100;"
+    )
+
+
+def _render_price_range(slots: Dict, params: Dict) -> str:
+    """{品牌} {品类} 价格 {X}-{Y}。"""
+    return (
+        f"SELECT p.product_id, p.product_name, p.sale_price\n"
+        f"FROM {retail_config.product_table} p\n"
+        f"WHERE p.sale_price BETWEEN :price_min AND :price_max\n"
+        f"  AND p.short_name LIKE :cat_like\n"
+        f"ORDER BY p.sale_price ASC\n"
+        f"LIMIT 100;"
+    )
+
+
+# ============== 模板注册 ==============
+retail_templates: List[RetailTemplate] = [
+    RetailTemplate(
+        intent_code="retail_query_price",
+        patterns=[r"^(.+?)(?:多少钱|售价|价格|什么价)$"],
+        slot_keys=["model"],
+        render_sql=_render_price,
+        description="单品价格查询",
+        category="商品属性",
+    ),
+    RetailTemplate(
+        intent_code="retail_query_inventory",
+        patterns=[r"^(.+?)(?:有货吗|库存|现货|还有吗|还有没有)$"],
+        slot_keys=["model"],
+        render_sql=_render_inventory,
+        description="单品库存查询",
+        category="库存",
+    ),
+    RetailTemplate(
+        intent_code="retail_top_k_sales",
+        patterns=[r"^.{0,15}(?:销量|销售|卖)(?:最多|最高|最好|畅销|热销)\s*(\d+)?\s*(?:个|款|名)?",
+                  r"^.{0,15}(?:最畅销|最热销)\s*(\d+)?\s*(?:个|款|名)?"],
+        slot_keys=["k", "time_phrase", "category"],
+        render_sql=_render_top_k_sales,
+        description="Top-K 销量",
+        category="销量TopK",
+    ),
+    RetailTemplate(
+        intent_code="retail_top_k_cheap",
+        patterns=[r"^.{0,15}(?:最便宜|价格最低|价格最少)\s*(\d+)?\s*(?:个|款|名)?",
+                  r"^.{0,15}便宜的\s*(\d+)?\s*(?:个|款|名)?"],
+        slot_keys=["k", "category"],
+        render_sql=_render_top_k_cheap,
+        description="Top-K 价格最低",
+        category="排序TopK",
+    ),
+    RetailTemplate(
+        intent_code="retail_low_stock",
+        patterns=[r"^.*?(?:库存(?:少于|低于|小于)|缺货)\s*(\d+)?",
+                  r"^.*?哪些.*?库存(?:不足|不够)"],
+        slot_keys=["k"],
+        render_sql=_render_low_stock,
+        description="库存预警",
+        category="库存",
+    ),
+    RetailTemplate(
+        intent_code="retail_recent_products",
+        patterns=[r"^.*?(?:新上架|新品|新出|新发布|新货|最近上架)"],
+        slot_keys=["category"],
+        render_sql=_render_recent_products,
+        description="新品查询",
+        category="商品属性",
+    ),
+    RetailTemplate(
+        intent_code="retail_new_customers",
+        patterns=[r"^.*?(?:上月|本月|最近\d+天)?\s*新(?:增|注册)?\s*客户"],
+        slot_keys=["time_phrase"],
+        render_sql=_render_new_customers,
+        description="新客户统计",
+        category="统计",
+    ),
+    RetailTemplate(
+        intent_code="retail_top_aov",
+        patterns=[r"^.*?客单价(?:最高|最高的前)?\s*(\d+)?\s*(?:个|位|名)?"],
+        slot_keys=["k"],
+        render_sql=_render_top_customers_aov,
+        description="客单价排行",
+        category="聚合",
+    ),
+    RetailTemplate(
+        intent_code="retail_brand_compare",
+        patterns=[r"^.*?(\S+?)\s*和\s*(\S+?)\s*(?:销量|销售).*?(?:对比|比较)"],
+        slot_keys=["brand_a", "brand_b", "time_phrase"],
+        render_sql=_render_brand_compare,
+        description="品牌销量对比",
+        category="销量TopK",
+    ),
+    RetailTemplate(
+        intent_code="retail_price_range",
+        patterns=[r"^.*?(\S+?)\s*价格\s*(\d+)\s*[到至\-～]\s*(\d+)"],
+        slot_keys=["price_min", "price_max", "category"],
+        render_sql=_render_price_range,
+        description="价格区间筛选",
+        category="商品属性",
+    ),
+]
+
+
+# ============== 模板匹配 + 渲染 ==============
+def match_template(question: str) -> Optional[RetailTemplate]:
+    """顺序遍历 retail_templates, 第一个正则命中 → 返回。"""
+    if not question:
+        return None
+    for t in retail_templates:
+        for pat in t.patterns:
+            if re.search(pat, question):
+                return t
+    return None
+
+
+def render_to_sql(template: RetailTemplate, slots: Optional[Dict[str, Any]] = None) -> Tuple[str, Dict[str, Any]]:
+    """
+    槽位 + 参数化绑定 → SQL。
+    返回 (sql, params):
+      - sql 里的 :name 是参数化占位符(不是字面拼接)
+      - slots 里的 k/price_min/... 都会进 params
+    """
+    slots = slots or {}
+    params: Dict[str, Any] = {}
+    # 模型/类别参数化
+    if "model" in slots:
+        params["model"] = slots["model"]
+        params["model_like"] = f"%{slots['model']}%"
+    if "category" in slots:
+        params["cat_like"] = f"%{slots['category']}%"
+    if "k" in slots:
+        params["k"] = int(slots["k"])
+    if "n" in slots:
+        params["n"] = int(slots["n"])
+    if "price_min" in slots:
+        params["price_min"] = int(slots["price_min"])
+    if "price_max" in slots:
+        params["price_max"] = int(slots["price_max"])
+    if "brand_a" in slots:
+        params["brand_a"] = slots["brand_a"]
+    if "brand_b" in slots:
+        params["brand_b"] = slots["brand_b"]
+    if "time_range" in slots:
+        tr: TimeRange = slots["time_range"]
+        params["time_range_start"] = tr.start.isoformat()
+        params["time_range_end"] = tr.end.isoformat()
+        params["since"] = tr.start.isoformat()
+    sql = template.render_sql(slots, params)
+    return sql, params
+
+
+# ============== 评测题合成 ==============
+_RNG = random.Random(42)
+
+
+def _variant_for_template(t: RetailTemplate, n: int = 30) -> Iterator[Dict[str, Any]]:
+    """
+    对单个模板生成 n 个评测题变体。
+    策略: 用模板 patterns 的反向 + 槽位参数化随机填值。
+    """
+    cat_pool = ["手机", "电脑", "笔记本", "家电", "服装", "美妆", "食品", "鞋包"]
+    brand_pool = ["联想", "苹果", "华为", "小米", "OPPO", "vivo", "三星", "荣耀"]
+    time_pool = ["最近三个月", "最近一个月", "最近30天", "上月", "本季度", "最近7天"]
+    k_pool = [3, 5, 10, 20, 50]
+    price_pool = [(1000, 3000), (3000, 5000), (5000, 8000), (8000, 15000), (200, 1000)]
+    model_pool = ["小新 14", "iPhone 15 Pro", "Mate 60 Pro", "小米 14", "Find X7"]
+
+    for i in range(n):
+        slots: Dict[str, Any] = {}
+        if "k" in t.slot_keys:
+            slots["k"] = _RNG.choice(k_pool)
+        if "category" in t.slot_keys:
+            slots["category"] = _RNG.choice(cat_pool)
+        if "time_phrase" in t.slot_keys:
+            slots["time_phrase"] = _RNG.choice(time_pool)
+            tr = resolve_time_range(slots["time_phrase"])
+            if tr:
+                slots["time_range"] = tr
+        if "model" in t.slot_keys:
+            slots["model"] = _RNG.choice(model_pool)
+        if "price_min" in t.slot_keys:
+            lo, hi = _RNG.choice(price_pool)
+            slots["price_min"] = lo
+            slots["price_max"] = hi
+        if "brand_a" in t.slot_keys:
+            slots["brand_a"] = _RNG.choice(brand_pool)
+            slots["brand_b"] = _RNG.choice(brand_pool)
+
+        # 拼 question
+        if t.intent_code == "retail_query_price":
+            question = f"{slots['model']} 多少钱"
+        elif t.intent_code == "retail_query_inventory":
+            question = f"{slots['model']} 库存"
+        elif t.intent_code == "retail_top_k_sales":
+            tp = slots.get("time_phrase", "最近三个月")
+            question = f"{tp} 销量最高 {slots.get('k', 10)} 款 {slots.get('category', '手机')}"
+        elif t.intent_code == "retail_top_k_cheap":
+            question = f"最便宜的 {slots.get('k', 10)} 款 {slots.get('category', '手机')}"
+        elif t.intent_code == "retail_low_stock":
+            question = f"哪些商品库存少于 {slots.get('k', 10)}"
+        elif t.intent_code == "retail_recent_products":
+            question = f"最近上架的 {slots.get('category', '手机')}"
+        elif t.intent_code == "retail_new_customers":
+            question = f"上月新增客户数"
+        elif t.intent_code == "retail_top_aov":
+            question = f"客单价最高的前 {slots.get('k', 10)} 个客户"
+        elif t.intent_code == "retail_brand_compare":
+            question = f"{slots['brand_a']} 和 {slots['brand_b']} 销量对比"
+        elif t.intent_code == "retail_price_range":
+            question = f"联想 {slots.get('category', '笔记本')} 价格 {slots['price_min']} 到 {slots['price_max']}"
+        else:
+            continue
+
+        sql, params = render_to_sql(t, slots)
+        yield {
+            "question": question,
+            "expected_sql": sql,
+            "expected_params": params,
+            "category": t.category,
+            "tier": "A" if t.fast_path else "B",
+            "intent_code": t.intent_code,
+        }
+
+
+def golden_dataset() -> Iterator[Dict[str, Any]]:
+    """300 题评测集(10 模板 × 30 变体)。"""
+    for t in retail_templates:
+        for item in _variant_for_template(t, 30):
+            yield item
