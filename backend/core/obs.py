@@ -1,4 +1,4 @@
-"""F0: 跨轨道日志标签,5 条轨道 grep 一眼可辨。"""
+"""F0: 跨轨道日志标签,grep 一眼可辨。"""
 from __future__ import annotations
 
 _TRACK_PREFIX = {
@@ -7,6 +7,13 @@ _TRACK_PREFIX = {
     "P3": "P3-OBS",
     "P4": "P4-FLYWHEEL",
     "P5": "P5-FRONTEND",
+    "P6": "P6-SCHEMAS",
+    "P7": "P7-GENERATION",
+    "P8": "P8-GRAPH",
+    "P9": "P9-INFERENCE",
+    "P10": "P10-SAFETY",
+    "P11": "P11-FRONTEND",
+    "P12": "P12-ACCEPTANCE",
 }
 
 
