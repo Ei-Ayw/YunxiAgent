@@ -156,11 +156,17 @@ class AgentOrchestrator:
                 if tid:
                     yield f"data: {json.dumps({'langfuse': {'trace_id': tid}}, ensure_ascii=False)}\n\n"
 
-                # v3.0: NL2SQL 作为 ReAct 循环内的工具,不走 bypass
-                # nl2sql 工具注册在 ToolRegistry,LLM 通过 FC 调用
-                # ReAct 多轮循环保证 LLM 可以: 调 nl2sql → 拿数据 → 继续分析 → 再调工具 → 最终回答
-                async for chunk in self._do_handle_chat_stream(session_id, prompt, lf_trace=trace, **kwargs):
-                    yield chunk
+                # P13: 数据查询问题直接走 T2SQL,不要消耗 LLM / web_search。
+                # 背景:MiniMax / web_search 经常 429,而 retail 模板通道本身已经 200 并发稳定。
+                # 所以 Chat tab 里问"极光 Lite 2762 多少钱"也应直接查库并返回,
+                # 不要求用户切 Text-to-SQL tab。
+                if self._should_bypass_to_t2sql(prompt):
+                    async for chunk in self._stream_t2sql_answer(session_id, prompt, kwargs.get("user_id")):
+                        yield chunk
+                else:
+                    # 常规 ReAct:LLM 选择工具/最终回答
+                    async for chunk in self._do_handle_chat_stream(session_id, prompt, lf_trace=trace, **kwargs):
+                        yield chunk
 
                 # P0-LF: 在 with 块退出前主动 flush,把 trace 同步推上云端。
                 # 否则 SDK 默认 batch flush 可能 5-15s 才推一次,前端收到 [DONE]
@@ -176,6 +182,80 @@ class AgentOrchestrator:
                 await session_cache.release_session_lock(session_id, lock_owner)
             except Exception as _rel_err:
                 logger.debug(f"释放 session 锁失败(已吞): {_rel_err}")
+
+    @staticmethod
+    def _should_bypass_to_t2sql(prompt: str) -> bool:
+        """
+        Chat tab 数据查询直达 T2SQL。
+
+        命中规则:
+        1. retail 模板直接命中(match_template)
+        2. 常见业务关键词(价格/库存/销量/退款/客单价/评分/到货/推荐/对比/最便宜)
+        """
+        q = (prompt or "").strip()
+        if not q:
+            return False
+        try:
+            from backend.text2sql.domains.retail.templates import match_template
+            if match_template(q) is not None:
+                return True
+        except Exception:
+            pass
+        keywords = (
+            "多少钱", "价格", "售价", "库存", "有货", "现货", "销量", "销售", "热销", "畅销",
+            "退款", "退货", "客单价", "aov", "评分", "评价", "好评", "到货", "补货",
+            "推荐", "区别", "对比", "比较", "最便宜", "最贵", "上架", "新增客户",
+            "再来", "更便宜", "更贵",
+        )
+        return any(k in q for k in keywords)
+
+    async def _stream_t2sql_answer(
+        self, session_id: str, prompt: str, user_id: Optional[str] = None
+    ) -> AsyncGenerator[str, None]:
+        """把 T2SQL QueryOrchestrator 结果转换成 Chat SSE。"""
+        yield f"data: {json.dumps({'status': '正在查询业务数据库...'}, ensure_ascii=False)}\n\n"
+        try:
+            from backend.text2sql.orchestrator import query_orchestrator
+            result = await query_orchestrator.process(
+                question=prompt,
+                request_id=f"chat-t2sql-{session_id[:8]}",
+                user_id=user_id or "chat_user",
+                session_id=session_id,
+                domain="retail",
+            )
+            trace_payload = {
+                "type": "tool_call",
+                "title": "t2sql_query",
+                "content": json.dumps({
+                    "channel": result.channel,
+                    "state": result.state,
+                    "sql": result.generated_sql,
+                }, ensure_ascii=False),
+            }
+            yield f"data: {json.dumps({'trace': trace_payload}, ensure_ascii=False)}\n\n"
+
+            ror = result.read_only_result or {}
+            if hasattr(ror, "model_dump"):
+                ror = ror.model_dump()
+            md = ror.get("markdown_table") if isinstance(ror, dict) else ""
+            rendered = result.rendered or {}
+            if hasattr(rendered, "model_dump"):
+                rendered = rendered.model_dump()
+            text = rendered.get("text") if isinstance(rendered, dict) else ""
+            if not text:
+                if md:
+                    text = f"查询完成,结果如下:\n\n{md}"
+                elif result.error_message:
+                    text = f"查询失败:{result.error_message}"
+                else:
+                    text = "没有查到匹配的数据。"
+            yield f"data: {json.dumps({'content': text}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'metrics': {'channel': result.channel, 'state': result.state, 'latency': result.latency_detail}}, ensure_ascii=False)}\n\n"
+        except Exception as e:
+            logger.exception(f"chat t2sql bypass 失败 [{session_id[:8]}]: {e}")
+            yield f"data: {json.dumps({'error': f'Text-to-SQL 查询失败:{str(e)[:200]}'}, ensure_ascii=False)}\n\n"
+        finally:
+            yield "data: [DONE]\n\n"
 
     async def _do_handle_chat_stream(
         self,

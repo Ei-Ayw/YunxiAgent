@@ -92,6 +92,18 @@ def extract_slots(question: str) -> Dict[str, Any]:
             slots["model"] = matched
             slots["_raw_model"] = raw
             break
+    # 合成商品名(如"极光 Lite 2762")不在 model 词典里,但模板 prefix 可直接作为商品名查询。
+    # 避免 model 缺失后退化为 LIKE '%%' 全表扫。
+    if "model" not in slots:
+        m_model_prefix = re.match(
+            r"^(.+?)(?:多少钱|售价|价格|什么价|库存|现货|还有吗|还有没有|有货吗|评分|评价|好评率|几星|口碑|什么时候(?:到货|补货)|多久(?:到货|有货)|到货时间|补货时间)$",
+            question,
+        )
+        if m_model_prefix:
+            raw = m_model_prefix.group(1).strip()
+            if raw:
+                slots["model"] = raw
+                slots["_raw_model"] = raw
     # 品牌对(A 和 B)
     if m := _SLOT_PATTERNS["brand_pair"].search(question):
         a, b = m.group(1).strip(), m.group(2).strip()
