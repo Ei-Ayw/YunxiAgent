@@ -4,28 +4,39 @@ from backend.services.embedding_service import EmbeddingService
 
 @pytest.mark.asyncio
 async def test_embed_text_cache():
-    # 模拟 ZhipuAI 客户端
     with patch("backend.services.embedding_service.ZhipuAI") as mock_zhipu:
         service = EmbeddingService(api_key="fake")
-        
+
         # 预设缓存
         service._l1_cache[service._text_hash("hello")] = [0.1, 0.2]
-        
-        # 第一次调用（命中缓存）
+
+        # 第一次调用(命中 L1 缓存,不打 API)
         emb = await service.embed_text_async("hello")
         assert emb == [0.1, 0.2]
         mock_zhipu.return_value.embeddings.create.assert_not_called()
 
 @pytest.mark.asyncio
 async def test_embed_batch():
+    # embed_batch_async 内部走 asyncio.to_thread 调 ZhipuAI.embeddings.create,
+    # 必须 patch 同步的 client.embeddings.create,不能只 patch 异步方法。
     with patch("backend.services.embedding_service.ZhipuAI") as mock_zhipu:
         service = EmbeddingService(api_key="fake")
-        
-        # 模拟 API 返回
+
+        # 模拟 API 返回两段文本的向量
         mock_resp = MagicMock()
-        mock_resp.data = [MagicMock(embedding=[0.3, 0.4])]
-        # 由于 embed_text_async 在 to_thread 中运行同步方法，我们需要 patch 同步方法
-        with patch.object(service, "embed_text_async", AsyncMock(return_value=[0.3, 0.4])):
-            results = await service.embed_batch_async(["t1", "t2"])
-            assert len(results) == 2
-            assert results[0] == [0.3, 0.4]
+        mock_resp.data = [
+            MagicMock(embedding=[0.3, 0.4]),
+            MagicMock(embedding=[0.5, 0.6]),
+        ]
+        mock_zhipu.return_value.embeddings.create.return_value = mock_resp
+
+        results = await service.embed_batch_async(["t1", "t2"])
+        assert len(results) == 2
+        assert results[0] == [0.3, 0.4]
+        assert results[1] == [0.5, 0.6]
+
+        # 第二次调用应命中 L1 缓存,不再打 API
+        mock_zhipu.return_value.embeddings.create.reset_mock()
+        results2 = await service.embed_batch_async(["t1", "t2"])
+        assert results2 == [[0.3, 0.4], [0.5, 0.6]]
+        mock_zhipu.return_value.embeddings.create.assert_not_called()
