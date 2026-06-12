@@ -12,6 +12,23 @@ import {
 } from '../api/agent.js'
 
 /**
+ * 本地检查 JWT 是否过期(不解密,只看 payload.exp)。
+ * 过期 → 自动清 token + logout,避免拿到过期 token 还往后端打请求。
+ */
+const isJwtExpired = (token) => {
+  try {
+    // JWT 格式: header.payload.signature
+    const parts = token.split('.')
+    if (parts.length !== 3) return true  // 不是合法 JWT
+    const payload = JSON.parse(atob(parts[1]))
+    if (!payload.exp) return false  // 无 exp 字段,视为不过期(兼容)
+    return Number(payload.exp) < Math.floor(Date.now() / 1000)
+  } catch (_) {
+    return true  // 解析失败,视为过期
+  }
+}
+
+/**
  * localStorage 键名集中管理。改动前请确认旧值无用户数据。
  * userId / accessToken 走 agent.js 集中管理,这里只放 UI 状态键。
  */
@@ -21,6 +38,8 @@ export const STORAGE_KEYS = {
   // 关键字段( token / userId) 走 agent.js 集中管理。
   currentUsername: 'yunxi.current_username',
   currentAvatar: 'yunxi.current_avatar',
+  // 当前选中的聊天会话 ID,刷新后恢复上次查看的会话。
+  currentSessionId: 'yunxi.current_session_id',
 }
 
 export const useUserStore = defineStore('user', {
@@ -52,6 +71,11 @@ export const useUserStore = defineStore('user', {
     async restoreSession() {
       const token = getAuthToken()
       if (!token) return  // 未登录,路由守卫会跳 /login
+      // 本地检查 JWT 过期,过期则清掉 + 跳登录,不发无效请求到后端
+      if (isJwtExpired(token)) {
+        this.logout({ silent: true })
+        return
+      }
       const userId = localStorage.getItem(AGENT_STORAGE_KEYS.userId)
       const username = localStorage.getItem(STORAGE_KEYS.currentUsername)
       if (!userId || !username) {
@@ -96,9 +120,7 @@ export const useUserStore = defineStore('user', {
         localStorage.setItem(AGENT_STORAGE_KEYS.userId, userId)
       }
       const username = auth.username || ''
-      if (username) {
-        localStorage.setItem(STORAGE_KEYS.currentUsername, username)
-      }
+      localStorage.setItem(STORAGE_KEYS.currentUsername, username || '用户')
       const avatar = auth.avatar_path || ''
       if (avatar) {
         localStorage.setItem(STORAGE_KEYS.currentAvatar, avatar)
@@ -111,26 +133,20 @@ export const useUserStore = defineStore('user', {
     },
 
     /**
-     * 登出: 清 token + currentUser + localStorage,跳 /login。
+     * 登出: 清 token + currentUser + localStorage。
      * silent=true 时不弹消息(供 restoreSession 状态不一致时内部用)。
+     * 导航逻辑交给调用方或全局 401 事件处理,避免在 Pinia 里用 useRouter()。
      */
     async logout({ silent = false } = {}) {
       clearAuthToken()
       localStorage.removeItem(AGENT_STORAGE_KEYS.userId)
       localStorage.removeItem(STORAGE_KEYS.currentUsername)
       localStorage.removeItem(STORAGE_KEYS.currentAvatar)
+      localStorage.removeItem(STORAGE_KEYS.currentSessionId)
       this.currentUser = null
       this.userList = []
       this.apiKeyDraft = ''
-      if (!silent) {
-        // 通知外部(router 守卫 / 组件)需要重定向
-        try {
-          // 动态 import 避免循环依赖
-          const { useRouter } = await import('vue-router')
-          const router = useRouter()
-          router.push('/login')
-        } catch (_) {}
-      }
+      this.isSettingsOpen = false
     },
 
     async loadUserList() {
@@ -138,7 +154,7 @@ export const useUserStore = defineStore('user', {
     },
 
     async switchUser(user) {
-      this.currentUser = user
+      this.currentUser = { ...user }
       localStorage.setItem(AGENT_STORAGE_KEYS.userId, user.id)
       // 触发 chatStore 刷新 (在组件中通过 watch 实现)
     },
@@ -152,14 +168,16 @@ export const useUserStore = defineStore('user', {
     async updateAvatar(file) {
       if (!this.currentUser) return
       const res = await uploadAvatar(this.currentUser.id, file)
-      this.currentUser.avatar_path = res.avatar_url
+      this.currentUser = { ...this.currentUser, avatar_path: res.avatar_url }
+      localStorage.setItem(STORAGE_KEYS.currentAvatar, res.avatar_url)
       await this.loadUserList()
     },
 
     async updateUsername(name) {
       if (!this.currentUser) return
       await updateUserProfile(this.currentUser.id, { username: name })
-      this.currentUser.username = name
+      this.currentUser = { ...this.currentUser, username: name }
+      localStorage.setItem(STORAGE_KEYS.currentUsername, name)
       await this.loadUserList()
     },
 
