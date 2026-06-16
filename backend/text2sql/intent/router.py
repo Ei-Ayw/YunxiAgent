@@ -32,6 +32,16 @@ from backend.text2sql.retrieval.context import QueryContext
 # ============== RoutingResult ==============
 
 
+# 闲聊/问候语关键词 — 不走 SQL 路径
+CHAT_KEYWORDS = [
+    "你好", "您好", "hello", "hi", "嗨", "在吗", "在不",
+    "早上好", "下午好", "晚上好", "你好呀", "您好呀",
+    "嗨喽", "哈喽", "hi~", "在", "有人吗", "在么",
+]
+
+CHAT_REPLY = "你好！我是智能数据助手，可以帮你查询商品价格、库存、销量等数据信息。请问有什么可以帮你的吗？"
+
+
 class RoutingResult(BaseModel):
     """
     路由结果。
@@ -40,15 +50,17 @@ class RoutingResult(BaseModel):
       - "template":命中模板,template_signature 有值
       - "model":走模型通道
       - "need_clarification":槽位严重不足,无法用 model 生成有意义 SQL
+      - "chat":闲聊/问候语,直接返回自然语言回复
     """
 
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
-    channel: str  # "template" | "model" | "need_clarification"
+    channel: str  # "template" | "model" | "need_clarification" | "chat"
     template_signature: Optional[TemplateSignature] = None
     extracted_slots: ExtractedSlots = Field(default_factory=ExtractedSlots)
     reason: str = ""
     candidate_intents: List[str] = Field(default_factory=list)
+    chat_reply: str = ""
 
 
 # ============== 关键词 → intent 映射 ==============
@@ -104,8 +116,19 @@ class IntentRouter:
         主入口。
 
         Returns:
-            RoutingResult,channel ∈ {template, model, need_clarification}
+            RoutingResult,channel ∈ {template, model, need_clarification, chat}
         """
+        # 0. 闲聊/问候语检测 — 优先判断，避免走 SQL 路径
+        q_clean = question.strip().lower()
+        for kw in CHAT_KEYWORDS:
+            if q_clean == kw or q_clean.startswith(kw):
+                return RoutingResult(
+                    channel="chat",
+                    chat_reply=CHAT_REPLY,
+                    reason="chat_greeting",
+                    candidate_intents=[],
+                )
+
         # 1. 提槽位
         slots = await self.slot_extractor.extract(question, query_context)
 

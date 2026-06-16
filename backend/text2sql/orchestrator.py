@@ -100,7 +100,8 @@ class QueryOrchestratorResult(BaseModel):
 
     request_id: str
     state: str
-    channel: str = ""  # template / model / need_clarification
+    channel: str = ""  # template / model / need_clarification / chat
+    chat_reply: Optional[str] = None
     original_question: str = ""
     normalized_question: str = ""
     matched_entities: List[Dict[str, Any]] = Field(default_factory=list)
@@ -313,6 +314,25 @@ class QueryOrchestrator:
             )
             result.generated_sql = generated_sql
             result.channel = channel
+
+            # Chat 通道: 闲聊/问候语，直接返回自然语言回复
+            if channel == "chat":
+                chat_reply = routing.chat_reply if routing else "你好！请问有什么可以帮你的吗？"
+                result.chat_reply = chat_reply
+                result.state = State.ANSWER_RENDERED.value
+                # 用 RenderedResponse 模型，让前端正常展示 answer
+                result.rendered = RenderedResponse(
+                    text=chat_reply,
+                    confidence=1.0,
+                    sql_status="ok",
+                )
+                latency["generate_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+                latency["total_ms"] = round((time.perf_counter() - t_start) * 1000, 2)
+                result.latency_detail = latency
+                self.metrics.inc_request("chat")
+                await self._on_finish(result, request_id, user_id, session_id)
+                return result
+
             if channel == "template":
                 intent = (routing.template_signature.intent_code if routing and routing.template_signature else "")
                 self.metrics.inc_template_hit(intent)
@@ -622,12 +642,24 @@ class QueryOrchestrator:
         意图路由 + SQL 生成。
         Returns: (sql, channel, routing_result)
         """
-        # 0) P13 retail 域: 先看 retail 模板(直接调 match_template, 不走通用 IntentRouter)
+        # 0) 闲聊/问候语检测: 优先级最高，不依赖任何 context
+        from backend.text2sql.intent.router import CHAT_KEYWORDS, CHAT_REPLY, RoutingResult
+        q_clean = question.strip().lower()
+        for kw in CHAT_KEYWORDS:
+            if q_clean == kw or q_clean.startswith(kw):
+                return "", "chat", RoutingResult(
+                    channel="chat",
+                    chat_reply=CHAT_REPLY,
+                    reason="chat_greeting",
+                    candidate_intents=[],
+                )
+
+        # 1) P13 retail 域: 先看 retail 模板(直接调 match_template, 不走通用 IntentRouter)
         retail_routing = self._try_retail_template(question, query_context)
         if retail_routing is not None:
             return retail_routing
 
-        # 1) 路由
+        # 2) 路由
         routing: Optional[RoutingResult] = None
         if query_context is not None:
             try:
@@ -636,7 +668,11 @@ class QueryOrchestrator:
                 logger.warning(f"Orchestrator: intent_router 失败(降级 model): {e}")
                 routing = None
 
-        # 2) 模板通道
+        # 2) Chat 通道: 闲聊/问候语，直接返回不生成 SQL
+        if routing is not None and routing.channel == "chat":
+            return "", "chat", routing
+
+        # 3) 模板通道
         if routing is not None and routing.channel == "template" and routing.template_signature is not None:
             try:
                 sql_str, params = self.template_renderer.render(
