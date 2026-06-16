@@ -196,53 +196,216 @@ class AgentOrchestrator:
         if not q:
             return False
         try:
-            from backend.text2sql.domains.retail.templates import match_template
-            if match_template(q) is not None:
+            from backend.text2sql.domains.retail.templates import extract_slots, match_template
+            from backend.text2sql.domains.retail.vocab import match_model
+            tpl = match_template(q)
+            if tpl is not None:
+                # “A 和 B 区别”模板较宽,普通技术对比也会命中；必须看到真实零售实体/型号再 bypass。
+                if getattr(tpl, "intent_code", "") == "retail_product_compare":
+                    slots = extract_slots(q)
+                    model_a = slots.get("model_a") or ""
+                    model_b = slots.get("model_b") or ""
+                    has_known_model = bool(match_model(model_a) or match_model(model_b))
+                    has_retail_entity = any(e in q for e in ("手机", "电脑", "笔记本", "平板", "耳机", "商品", "产品", "型号"))
+                    return has_known_model or has_retail_entity
                 return True
         except Exception:
             pass
-        keywords = (
+        # 短追问本身依赖上一轮 T2SQL session context,不能要求它带商品/订单实体词。
+        if re.match(r"^(?:再来(?:\s*\d+\s*(?:个|款|条)?)?|更(?:便宜|贵)(?:点|的|一些)?)$", q):
+            return True
+        # 只靠“推荐/区别/比较”等泛词会误伤普通聊天(如“推荐 Python 学习路线”)。
+        # bypass 必须同时有业务动作 + 业务实体；纯模板命中仍在上方直接放行。
+        retail_actions = (
             "多少钱", "价格", "售价", "库存", "有货", "现货", "销量", "销售", "热销", "畅销",
             "退款", "退货", "客单价", "aov", "评分", "评价", "好评", "到货", "补货",
-            "推荐", "区别", "对比", "比较", "最便宜", "最贵", "上架", "新增客户",
-            "再来", "更便宜", "更贵",
+            "最便宜", "最贵", "上架", "新增客户", "再来", "更便宜", "更贵",
         )
-        return any(k in q for k in keywords)
+        retail_entities = (
+            "商品", "产品", "订单", "客户", "库存", "退款", "型号", "sku", "SKU",
+            "手机", "电脑", "笔记本", "家电", "服装", "美妆", "食品", "鞋包",
+            "平板", "电视", "空调", "冰箱", "洗衣机", "相机", "耳机",
+        )
+        if any(a in q for a in retail_actions) and any(e in q for e in retail_entities):
+            return True
+
+        # 兜底支持“极光 Lite 2762 多少钱”这类合成商品名:有价格/库存等强动作,
+        # 且问题不像泛聊天(长度较短、无问候/学习/方案等泛语境)时才直达 T2SQL。
+        strong_actions = ("多少钱", "价格", "售价", "库存", "有货", "现货", "评分", "到货", "补货")
+        generic_context = ("学习", "路线", "方案", "代码", "怎么", "如何", "为什么", "介绍", "解释")
+        return (
+            any(a in q for a in strong_actions)
+            and not any(g in q for g in generic_context)
+            and len(q) <= 40
+        )
 
     async def _stream_t2sql_answer(
         self, session_id: str, prompt: str, user_id: Optional[str] = None
     ) -> AsyncGenerator[str, None]:
-        """把 T2SQL QueryOrchestrator 结果转换成 Chat SSE。"""
+        """把 T2SQL QueryOrchestrator 结果转换成 Chat SSE。
+
+        Trace 设计 (与 LLM 路径对齐 round/stage 结构):
+          1) intent_classify    — 归一化 + 模板/意图识别
+          2) slot_extract       — 实体/槽位抽取
+          3) plan               — 渠道选择 (template / model / need_clarification)
+          4) sql_generate       — SQL 渲染/生成
+          5) sql_validate       — sqlglot 语法 + 11 规则校验
+          6) execute            — 只读执行 + EXPLAIN 成本
+          7) render             — 行预览 + 口径标注 + 人话回复
+          8) reasoning_end      — 本轮结束 + 状态汇总
+
+        由于 QueryOrchestrator.process() 是一次性串行调用,所有 trace 在
+        process() 返回后批量 yield。SSE 客户端按顺序消费,与 LLM 路径帧
+        顺序一致,前端可共用渲染器。
+        """
+        effective_user_id = user_id or "chat_user"
+        pending_messages: List[Dict[str, Any]] = [{"role": "user", "content": prompt}]
         yield f"data: {json.dumps({'status': '正在查询业务数据库...'}, ensure_ascii=False)}\n\n"
+
+        def _push_trace(stage: str, content: Any) -> Dict[str, Any]:
+            """构造单条 trace 帧,同时入 pending_messages buffer。"""
+            content_str = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, default=str)
+            frame = {
+                "round": 1,
+                "stage": stage,
+                "status": "success",
+                "title": "第 1 轮推理",
+                "content": content_str,
+            }
+            pending_messages.append({
+                "role": "trace",
+                "tool_call_id": f"t2sql-{stage}",
+                "name": stage,
+                "content": content_str,
+            })
+            return frame
+
         try:
             from backend.text2sql.orchestrator import query_orchestrator
             result = await query_orchestrator.process(
                 question=prompt,
-                request_id=f"chat-t2sql-{session_id[:8]}",
-                user_id=user_id or "chat_user",
+                request_id=f"chat-t2sql-{session_id[:8]}-{uuid.uuid4().hex[:12]}",
+                user_id=effective_user_id,
                 session_id=session_id,
                 domain="retail",
             )
-            trace_payload = {
-                "type": "tool_call",
-                "title": "t2sql_query",
-                "content": json.dumps({
-                    "channel": result.channel,
-                    "state": result.state,
-                    "sql": result.generated_sql,
-                }, ensure_ascii=False),
-            }
-            yield f"data: {json.dumps({'trace': trace_payload}, ensure_ascii=False)}\n\n"
+            latency = result.latency_detail or {}
 
-            ror = result.read_only_result or {}
-            if hasattr(ror, "model_dump"):
-                ror = ror.model_dump()
-            md = ror.get("markdown_table") if isinstance(ror, dict) else ""
-            rendered = result.rendered or {}
-            if hasattr(rendered, "model_dump"):
-                rendered = rendered.model_dump()
-            text = rendered.get("text") if isinstance(rendered, dict) else ""
+            # channel 在多个 stage 都要用,提前计算
+            channel = result.channel or "?"
+
+            # Template 通道不走 context_builder,matched_entities/selected_tables 都为空。
+            # 从生成的 SQL 反解表名,并从 channel 子串反推口径,补回 slot_extract/execute/render 帧。
+            def _extract_tables_from_sql(sql_text: str) -> List[str]:
+                if not sql_text:
+                    return []
+                try:
+                    import sqlglot
+                    parsed = sqlglot.parse_one(sql_text, dialect="postgres")
+                    names = []
+                    for t in parsed.find_all(sqlglot.exp.Table):
+                        n = t.name
+                        if n and n not in names:
+                            names.append(n)
+                    return names
+                except Exception:
+                    return []
+
+            sql_tables = _extract_tables_from_sql(result.generated_sql)
+            # 口径:优先用 selected_metrics,空时按 channel 反推(retail_template → 实时业务口径)
+            scope_label = result.selected_metrics or []
+            if not scope_label and channel == "retail_template":
+                scope_label = ["实时业务口径(零售模板通道)"]
+
+            # ============== Stage 1: intent_classify ==============
+            trace_frame = _push_trace("intent_classify", {
+                "归一化后问题": result.normalized_question or prompt,
+                "渠道": result.channel or "?",
+                "状态": result.state,
+                "耗时_ms": latency.get("graph_ms", 0),
+            })
+            yield f"data: {json.dumps({'trace': trace_frame}, ensure_ascii=False)}\n\n"
+
+            # ============== Stage 2: slot_extract ==============
+            trace_frame = _push_trace("slot_extract", {
+                "实体": result.matched_entities or [],
+                "目标表": result.selected_tables or sql_tables,
+                "目标列数": len(result.selected_columns or []),
+                "目标指标(口径)": scope_label,
+            })
+            yield f"data: {json.dumps({'trace': trace_frame}, ensure_ascii=False)}\n\n"
+
+            # ============== Stage 3: plan ==============
+            plan_label = {
+                "retail_template": "模板渲染(快速通道)",
+                "model": "LLM 生成(3B 4-bit MLX)",
+                "need_clarification": "反问澄清",
+            }.get(channel, channel)
+            trace_frame = _push_trace("plan", {
+                "渠道": channel,
+                "决策": plan_label,
+                "修复次数": result.repair_attempt,
+            })
+            yield f"data: {json.dumps({'trace': trace_frame}, ensure_ascii=False)}\n\n"
+
+            # ============== Stage 4: sql_generate ==============
+            trace_frame = _push_trace("sql_generate", {
+                "SQL": result.generated_sql,
+                "耗时_ms": latency.get("generate_ms", 0),
+            })
+            yield f"data: {json.dumps({'trace': trace_frame}, ensure_ascii=False)}\n\n"
+
+            # ============== Stage 5: sql_validate ==============
+            v = result.verdict
+            trace_frame = _push_trace("sql_validate", {
+                "校验器": "sqlglot + 11 规则",
+                "verdict": getattr(v, "verdict", "?"),
+                "置信度": getattr(v, "confidence", 1.0),
+                "理由": getattr(v, "rationale", ""),
+                "耗时_ms": latency.get("validate_ms", 0),
+            })
+            yield f"data: {json.dumps({'trace': trace_frame}, ensure_ascii=False)}\n\n"
+
+            # ============== Stage 6: execute ==============
+            ror = result.read_only_result
+            ror_dict = ror.model_dump() if hasattr(ror, "model_dump") else (ror or {})
+            trace_frame = _push_trace("execute", {
+                "执行器": "ReadOnlyExecutor(SET TRANSACTION READ ONLY)",
+                "row_count": ror_dict.get("row_count", 0),
+                "耗时_ms": ror_dict.get("execution_time_ms", 0) or latency.get("execute_ms", 0),
+                "截断": ror_dict.get("truncated", False),
+                "命中表": result.selected_tables or sql_tables,
+            })
+            yield f"data: {json.dumps({'trace': trace_frame}, ensure_ascii=False)}\n\n"
+
+            # ============== Stage 7: render (row preview + 口径说明) ==============
+            preview_rows = (ror_dict.get("rows") or [])[:3]
+            preview_cols = ror_dict.get("columns") or []
+            rendered = result.rendered
+            rendered_dict = rendered.model_dump() if hasattr(rendered, "model_dump") else (rendered or {})
+            trace_frame = _push_trace("render", {
+                "口径": scope_label,
+                "数据源表": result.selected_tables or sql_tables,
+                "样例行(前 3 条)": {"列": preview_cols, "行": preview_rows},
+                "置信度": rendered_dict.get("confidence", 1.0),
+                "sql_status": rendered_dict.get("sql_status", "executed"),
+                "耗时_ms": latency.get("render_ms", 0),
+            })
+            yield f"data: {json.dumps({'trace': trace_frame}, ensure_ascii=False)}\n\n"
+
+            # ============== Stage 8: reasoning_end ==============
+            trace_frame = _push_trace("reasoning_end", {
+                "本轮状态": result.state,
+                "渠道": result.channel,
+                "总耗时_ms": latency.get("total_ms", 0),
+                "说明": "本轮结束(T2SQL 旁路为单轮推理)",
+            })
+            yield f"data: {json.dumps({'trace': trace_frame}, ensure_ascii=False)}\n\n"
+
+            # ============== 最终 content + metrics ==============
+            text = rendered_dict.get("text", "") if isinstance(rendered_dict, dict) else ""
             if not text:
+                md = ror_dict.get("markdown_table", "")
                 if md:
                     text = f"查询完成,结果如下:\n\n{md}"
                 elif result.error_message:
@@ -250,11 +413,22 @@ class AgentOrchestrator:
                 else:
                     text = "没有查到匹配的数据。"
             yield f"data: {json.dumps({'content': text}, ensure_ascii=False)}\n\n"
+            pending_messages.append({"role": "assistant", "content": text})
             yield f"data: {json.dumps({'metrics': {'channel': result.channel, 'state': result.state, 'latency': result.latency_detail}}, ensure_ascii=False)}\n\n"
         except Exception as e:
             logger.exception(f"chat t2sql bypass 失败 [{session_id[:8]}]: {e}")
-            yield f"data: {json.dumps({'error': f'Text-to-SQL 查询失败:{str(e)[:200]}'}, ensure_ascii=False)}\n\n"
+            err_text = f"Text-to-SQL 查询失败:{str(e)[:200]}"
+            pending_messages.append({"role": "assistant", "content": err_text})
+            yield f"data: {json.dumps({'error': err_text}, ensure_ascii=False)}\n\n"
         finally:
+            try:
+                await self.memory.add_messages_bulk(
+                    user_id=effective_user_id,
+                    session_id=session_id,
+                    msgs=pending_messages,
+                )
+            except Exception as _bulk_err:
+                logger.exception(f"chat t2sql bypass 消息落库失败: {_bulk_err}")
             yield "data: [DONE]\n\n"
 
     async def _do_handle_chat_stream(
