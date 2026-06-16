@@ -228,13 +228,10 @@ onMounted(async () => {
           </ul>
         </div>
         <template v-for="m in currentMessages" :key="m._uiKey || m.id || `msg_${m.role}_${m.content?.slice(0, 20)}_${m.client_id || ''}`">
-          <!-- 推理步骤状态条: 放在消息上方,类似 claude.ai -->
+          <!-- 处理状态提示: 放在回复上方,给用户友好的反馈 -->
           <div v-if="m.role === 'trace_round'" class="trace-status-bar">
-            <span class="trace-status-text">
-              {{ m.title || `第 ${m.round} 轮推理` }}
-              <span :class="['trace-status-badge', m.status]">{{ m.status === 'success' ? '✅ 成功' : m.status === 'error' ? '❌ 失败' : '⏳ 执行中' }}</span>
-            </span>
-            <span class="trace-status-summary">{{ m.summary || '步骤已记录' }}</span>
+            <span class="trace-status-text">正在处理你的问题</span>
+            <span class="trace-status-summary">{{ m.summary || '' }}</span>
           </div>
           <MessageBubble
             v-if="m.role !== 'trace_round'"

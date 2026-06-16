@@ -122,7 +122,8 @@ const sanitizeTraceContent = (stage, content, title = '') => {
 const normalizeTrace = (data) => {
   const round = Number(data?.round || 0)
   const stage = data?.stage || data?.type || ''
-  const title = data?.title || (round ? `第 ${round} 轮推理` : '推理过程')
+  // 隐藏技术化标题，用户不需要知道"第几轮推理"
+  const title = '处理中...'
   const content = sanitizeTraceContent(stage, data?.content, title)
   const status = data?.status || ''
   return { round, stage, title, content, status }
@@ -171,7 +172,7 @@ const parseTracePayload = (msg) => {
     return {
       round,
       stage,
-      title: p?.title || `第 ${round} 轮推理`,
+      title: '处理中...',
       content: text,
       status,
       _createdAt: msg.created_at || msg.timestamp || null,
@@ -235,7 +236,13 @@ const upsertTraceRound = (messages, traceData) => {
       events: [eventObj],
     }
 
-    messages.push(withUiKey(traceRow))
+    // 确保 trace_round 始终插入到 assistant 消息的上方，位置稳定
+    const lastAssistantIdx = messages.findLastIndex(m => m.role === 'assistant')
+    if (lastAssistantIdx !== -1) {
+      messages.splice(lastAssistantIdx, 0, withUiKey(traceRow))
+    } else {
+      messages.push(withUiKey(traceRow))
+    }
     return
   }
 
@@ -499,7 +506,7 @@ export const useChatStore = defineStore('chat', {
               round: Number(data.round || 0),
               stage: data.stage || 'tool_result',
               status: data.status || 'success',
-              title: `第 ${Number(data.round || 0)} 轮推理`,
+              title: '处理中...',
               content: `${data.name || 'tool'}: ${String(data.content || '').trim()}`,
             })
             this.sessions = { ...this.sessions, [sessionId]: newSessions }
