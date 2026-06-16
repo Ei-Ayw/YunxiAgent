@@ -7,6 +7,7 @@
 替代 chat 流里的 LLM "瞎调 web_search 搜商品价格"路径,真正的 SQL 走
 orchestrator.process(question, domain="retail") 直出。
 """
+import uuid
 from typing import Any, Dict, List
 
 from backend.core.interfaces.base_tool import BaseTool
@@ -40,8 +41,8 @@ class T2SqlQueryTool(BaseTool):
                 },
                 "domain": {
                     "type": "string",
-                    "enum": ["retail", "general"],
-                    "description": "域路由。retail=零售商品/订单/库存;general=通用(默认 retail)",
+                    "enum": ["retail"],
+                    "description": "域路由。当前工具仅支持 retail=零售商品/订单/库存。",
                     "default": "retail",
                 },
             },
@@ -58,6 +59,12 @@ class T2SqlQueryTool(BaseTool):
         domain = kwargs.get("domain") or "retail"
         if not question:
             return {"error": "question 不能为空", "rows": [], "markdown_table": "(空)"}
+        if domain != "retail":
+            return {
+                "error": "t2sql_query 当前仅支持 retail 域",
+                "rows": [],
+                "markdown_table": "(不支持的 domain)",
+            }
 
         # 延迟 import 避免循环依赖
         try:
@@ -69,7 +76,7 @@ class T2SqlQueryTool(BaseTool):
         try:
             result = await query_orchestrator.process(
                 question=question,
-                request_id="t2sql-tool",
+                request_id=f"t2sql-tool-{uuid.uuid4().hex[:12]}",
                 user_id=None,
                 session_id=None,
                 domain=domain,
