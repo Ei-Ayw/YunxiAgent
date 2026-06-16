@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { useChatStore } from '../../stores/chatStore'
 import { buildLangfuseTraceUrl } from '../../api/agent'
 import { renderMarkdown } from '../../utils/markdown'
@@ -13,6 +13,8 @@ const props = defineProps({
 })
 
 const chatStore = useChatStore()
+// 默认隐藏 SQL 代码,ChatView 通过 provide 注入开关状态(ref)
+const showSql = inject('showSql', ref(false))
 
 const isUser = computed(() => props.message.role === 'user')
 const isTrace = computed(() => props.message.role === 'trace')
@@ -89,9 +91,9 @@ const handleRate = (rating) => {
         <!-- Markdown content -->
         <div v-else class="markdown-body" v-html="renderedContent"></div>
 
-        <!-- P5: SQL 结果卡片 (来自 tool_results.sql) -->
+        <!-- P5: SQL 结果卡片 (来自 tool_results.sql) — 默认隐藏,需开关开启 -->
         <SqlResultCard
-          v-if="message && message.tool_results && message.tool_results.sql"
+          v-if="message && message.tool_results && message.tool_results.sql && showSql"
           :sql="message.tool_results.sql.generated_sql"
           :columns="message.tool_results.sql.columns"
           :rows="message.tool_results.sql.rows"

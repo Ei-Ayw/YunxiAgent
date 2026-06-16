@@ -9,13 +9,12 @@
   v3.0 NL2SQL: 空状态改为 NL2SQL 数据查询示例提示。
 -->
 <script setup>
-import { ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { ref, watch, nextTick, onMounted, onBeforeUnmount, provide } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useUserStore } from '../stores/userStore'
 import { useChatStore } from '../stores/chatStore'
 import MessageBubble from '../components/chat/MessageBubble.vue'
 import SessionSidebar from '../components/layout/SessionSidebar.vue'
-import Text2SqlView from './Text2SqlView.vue'
 
 const userStore = useUserStore()
 const chatStore = useChatStore()
@@ -25,8 +24,18 @@ const { currentMessages, isLoading } = storeToRefs(chatStore)
 const inputText = ref('')
 const messagesContainer = ref(null)
 
-// P11: Tab 切换 — 对话 / Text-to-SQL。局部 ref,不进 store。
-const activeTab = ref('chat')
+// "显示 SQL" 开关: 默认隐藏,高级用户可主动展开 SQL 代码
+const SHOW_SQL_KEY = 'yunxi.chat.show_sql'
+const showSql = ref(false)
+try {
+  const saved = localStorage.getItem(SHOW_SQL_KEY)
+  if (saved !== null) showSql.value = saved === '1'
+} catch (_) { /* 静默回退默认 */ }
+watch(showSql, (v) => {
+  try { localStorage.setItem(SHOW_SQL_KEY, v ? '1' : '0') } catch (_) {}
+})
+// 跨层级传值给 MessageBubble (避免 prop drilling)
+provide('showSql', showSql)
 
 // =========================
 // 侧栏宽度可拖拽 (P3-FF)
@@ -188,21 +197,7 @@ onMounted(async () => {
 
     <!-- 对话主区 -->
     <main class="main">
-      <!-- P11: Tab 切换条 -->
-      <div class="tab-bar">
-        <button
-          :class="['tab', activeTab === 'chat' ? 'tab-active' : '']"
-          type="button"
-          @click="activeTab = 'chat'"
-        >对话</button>
-        <button
-          :class="['tab', activeTab === 't2sql' ? 'tab-active' : '']"
-          type="button"
-          @click="activeTab = 't2sql'"
-        >Text-to-SQL</button>
-      </div>
-
-      <div v-if="activeTab === 'chat'" ref="messagesContainer" class="messages">
+      <div ref="messagesContainer" class="messages">
         <!-- P1-修复: 空状态占位,首次进入 / 切换新会话时给用户引导 -->
         <div v-if="currentMessages.length === 0 && !isLoading" class="empty-state">
           <div class="empty-mark" aria-hidden="true">
@@ -245,7 +240,7 @@ onMounted(async () => {
       </div>
 
       <!-- 输入区 + 发送/停止按钮 -->
-      <div v-if="activeTab === 'chat'" class="input-area glass-surface">
+      <div class="input-area glass-surface">
         <textarea
           v-model="inputText"
           class="chat-textarea"
@@ -255,6 +250,11 @@ onMounted(async () => {
           @keydown.enter.exact.prevent="onSend"
         />
         <div class="actions">
+          <!-- 显示 SQL 开关: 默认隐藏,高级用户可主动展开 -->
+          <label class="sql-toggle" :class="{ 'is-on': showSql }" :title="showSql ? '已开启,数据查询会显示 SQL 代码' : '已关闭,默认隐藏 SQL 代码'">
+            <input type="checkbox" v-model="showSql" />
+            <span class="sql-toggle-text">显示 SQL</span>
+          </label>
           <button
             v-if="isLoading"
             class="action-btn action-stop"
@@ -270,9 +270,6 @@ onMounted(async () => {
           >发送</button>
         </div>
       </div>
-
-      <!-- P11: Text-to-SQL Tab 内容 -->
-      <Text2SqlView v-else />
     </main>
   </div>
 </template>
@@ -332,49 +329,7 @@ onMounted(async () => {
   background: var(--bg-primary);
 }
 
-/* P11: Tab 切换条 — Apple 风格毛玻璃 */
-.tab-bar {
-  display: flex;
-  gap: 4px;
-  padding: 10px 24px 0;
-  background: var(--bg-primary);
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-.tab {
-  appearance: none;
-  background: transparent;
-  border: none;
-  font-family: inherit;
-  font-size: 13.5px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  color: var(--text-secondary);
-  padding: 8px 16px;
-  border-radius: 8px 8px 0 0;
-  cursor: pointer;
-  transition: all 0.18s ease;
-  position: relative;
-  margin-bottom: -1px; /* 让 active tab 覆盖 border-bottom */
-}
-.tab:hover:not(.tab-active) {
-  color: var(--text-primary);
-  background: var(--accent-light);
-}
-.tab-active {
-  color: var(--accent);
-  font-weight: 600;
-}
-.tab-active::after {
-  content: '';
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 0;
-  height: 2px;
-  background: var(--accent);
-  border-radius: 2px 2px 0 0;
-}
+/* P11: Tab 切换条 — Apple 风格毛玻璃(已移除 T2SQL tab) */
 
 .messages {
   flex: 1;
@@ -607,5 +562,39 @@ onMounted(async () => {
 .action-stop:hover {
   background: var(--danger-bg);
   border-color: var(--brand-danger);
+}
+
+/* "显示 SQL" 开关 — 与现有按钮风格一致 */
+.sql-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.18s ease;
+  flex-shrink: 0;
+}
+.sql-toggle:hover {
+  color: var(--text-primary);
+  border-color: rgba(0, 0, 0, 0.18);
+}
+.sql-toggle.is-on {
+  background: rgba(0, 113, 227, 0.08);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.sql-toggle input {
+  display: none;
 }
 </style>
