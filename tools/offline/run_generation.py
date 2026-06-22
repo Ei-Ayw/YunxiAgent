@@ -23,7 +23,11 @@ sys.path.insert(0, str(_PROJECT_ROOT))
 from tools.offline.generation.config import GenerationTier
 from tools.offline.generation.orchestrator import run_generation
 from tools.offline.generation.validator import validate
-from backend.core.obs import fmt_track
+
+# fmt_track 内联 (原 backend.core.obs)
+def fmt_track(track: str, msg: str) -> str:
+    _PREFIX = {"P7": "P7-GENERATION"}
+    return f"[{_PREFIX.get(track, track)}] {msg}"
 
 
 logging.basicConfig(

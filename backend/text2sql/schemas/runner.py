@@ -7,7 +7,6 @@ import logging
 from typing import List
 
 from backend.services.memory.database import db
-from backend.core.obs import fmt_track
 from .business_tables import (
     EXTENSION_STATEMENTS,
     PRODUCT_DDL,
@@ -30,6 +29,10 @@ from .business_tables import (
 )
 
 logger = logging.getLogger("yunxi.p6")
+
+# fmt_track 内联 (原 backend.core.obs)
+def fmt_track(track: str, msg: str) -> str:
+    return f"[P6-SCHEMAS] {msg}"
 
 
 ALL_DDL: List[str] = [

@@ -23,7 +23,6 @@ from typing import Dict, Optional, List, Tuple
 import numpy as np
 
 from backend.services.memory.database import db
-from backend.core.obs import fmt_track
 
 from .config import (
     SEED,
@@ -43,6 +42,11 @@ from .inventory import (
 from .refunds import RefundGenerator
 from .aliases import AliasGenerator
 from .daily_agg import aggregate_daily_sales
+
+# fmt_track 内联 (原 backend.core.obs)
+def fmt_track(track: str, msg: str) -> str:
+    _PREFIX = {"P7": "P7-GENERATION"}
+    return f"[{_PREFIX.get(track, track)}] {msg}"
 
 
 logger = logging.getLogger("yunxi.p7")

@@ -19,9 +19,13 @@ from datetime import datetime
 from typing import Dict, List
 
 from backend.services.memory.database import db
-from backend.core.obs import fmt_track
 
 from .config import GenerationTier, get_spec
+
+# fmt_track 内联
+def fmt_track(track: str, msg: str) -> str:
+    _PREFIX = {"P7": "P7-GENERATION"}
+    return f"[{_PREFIX.get(track, track)}] {msg}"
 
 
 logger = logging.getLogger("yunxi.p7")
