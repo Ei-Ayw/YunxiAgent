@@ -152,10 +152,10 @@ class PromptBuilder:
     def _format_join_hint(qc: QueryContext) -> str:
         """从 join_path 拼一段简短的 join 提示(放 prompt 增强模型)。"""
         jp = qc.join_path
-        if not jp or not jp.joins:
+        if not jp or not jp.steps:
             return "(无特殊 join 提示)"
         lines: List[str] = []
-        for j in jp.joins[:8]:  # 最多 8 条
+        for j in jp.steps[:8]:  # 最多 8 条
             lines.append(
                 f"- {j.from_table}.{j.from_column} = {j.to_table}.{j.to_column}"
             )

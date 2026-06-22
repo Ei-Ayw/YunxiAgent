@@ -42,6 +42,10 @@ class Settings(BaseSettings):
     DEFAULT_SYSTEM_PROMPT: str = "你是由云熙开发的强大 Agent 助手。请遵循 ReAct 思路通过工具回答问题。"
 
     # ======================== NL2SQL 配置 ========================
+    # Text-to-SQL 推理后端: mock | mlx | minimax
+    T2SQL_BACKEND: str = "minimax"
+    # MLX 本地模型路径 (T2SQL_BACKEND=mlx 时需要)
+    T2SQL_MODEL_PATH: str = ""
     # NL2SQL 工具开关: True 时 nl2sql 工具注册到 ToolRegistry,LLM 通过 FC 调用
     # 不影响 ReAct 多轮循环 — LLM 调工具后继续推理、分析、综合回答
     NL2SQL_ENABLED: bool = True

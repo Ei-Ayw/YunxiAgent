@@ -44,6 +44,17 @@ from backend.text2sql.executors.readonly_executor import ReadOnlyExecutor
 _REPORTS_DIR = Path(__file__).parent / "reports"
 _REPORTS_DIR.mkdir(exist_ok=True)
 
+# 模块级缓存：全量零售表 schema，评测期间只查一次 DB
+_SCHEMA_CACHE: Optional[Dict[str, Any]] = None
+# 模块级单例：MiniMaxGenerator 复用 ZhipuLLMProvider，避免每次初始化 anthropic client
+_GENERATOR = None
+
+_RETAIL_TABLES = [
+    "product", "customer", "orders", "order_item", "inventory",
+    "inventory_transaction", "refund", "product_sales_daily",
+    "warehouse", "entity_alias",
+]
+
 
 @dataclass
 class EvalResult:
@@ -75,7 +86,8 @@ def _literal_sql(sql: str, params: Dict[str, Any]) -> str:
 
 
 async def evaluate_one_real(item: Dict[str, Any]) -> Dict[str, Any]:
-    """真实模式:模板匹配 → render → validator → readonly executor 真跑 DB。"""
+    """真实模式：全部走 MiniMax LLM 生成 SQL，不走模板。
+    使用模块级缓存的 schema（首次调用查 DB，后续复用）。"""
     t0 = time.time()
     result: Dict[str, Any] = {
         "question": item["question"],
@@ -84,16 +96,46 @@ async def evaluate_one_real(item: Dict[str, Any]) -> Dict[str, Any]:
         "category": item.get("category"),
         "tier": item.get("tier"),
     }
-    tpl = match_template(item["question"])
-    if tpl is None:
-        result.update(valid=False, failure="no_template_match")
+
+    from backend.text2sql.orchestrator import QueryOrchestrator
+    from backend.text2sql.retrieval.context import QueryContext
+    from backend.text2sql.retrieval.path_planner import JoinPath
+    from unittest.mock import MagicMock, AsyncMock
+
+    # 模块级缓存，首次查 DB，后续复用
+    ctx = await _get_cached_context(item["question"])
+
+    mock_builder = MagicMock()
+    mock_builder.build = AsyncMock(return_value=ctx)
+
+    orch = QueryOrchestrator(
+        context_builder=mock_builder,
+        generator=_get_generator(),
+        skip_templates=True,
+    )
+    try:
+        orch_result = await orch.process(
+            question=item["question"],
+            request_id=f"retail-eval-{item.get('intent_code', 'unknown')}",
+            user_id="evaluator",
+            domain="retail",
+        )
+    except Exception as e:
+        result.update(valid=False, failure=f"orchestrator:{type(e).__name__}:{str(e)[:200]}")
         result["total_ms"] = int((time.time() - t0) * 1000)
         result["first_byte_ms"] = 0
         return result
-    slots = extract_slots(item["question"])
-    sql, params = render_to_sql(tpl, slots)
-    literal_sql = _literal_sql(sql, params)
+
+    if orch_result.channel == "chat":
+        result.update(valid=False, failure="chat_greeting")
+        result["total_ms"] = int((time.time() - t0) * 1000)
+        result["first_byte_ms"] = 0
+        return result
+
+    literal_sql = orch_result.generated_sql or ""
     result["generated_sql"] = literal_sql
+    result["channel"] = orch_result.channel
+
     validator = SqlGlotValidator()
     validation = validator.validate(literal_sql)
     result["valid"] = bool(validation.valid)
@@ -115,6 +157,103 @@ async def evaluate_one_real(item: Dict[str, Any]) -> Dict[str, Any]:
     result["total_ms"] = elapsed
     result["first_byte_ms"] = min(elapsed, result.get("execution_time_ms", elapsed))
     return result
+
+
+async def _get_cached_context(question: str) -> "QueryContext":
+    """模块级缓存：首次查询 information_schema，后续复用。"""
+    global _SCHEMA_CACHE
+    from backend.text2sql.retrieval.context import QueryContext
+    from backend.text2sql.retrieval.path_planner import JoinPath
+
+    if _SCHEMA_CACHE is None:
+        mschema_text = await _load_mschema()
+        subgraph = await _load_subgraph()
+        _SCHEMA_CACHE = {"mschema_text": mschema_text, "subgraph": subgraph}
+
+    return QueryContext(
+        original_question=question,
+        normalized_question=question,
+        retrieved_nodes=[],
+        subgraph=_SCHEMA_CACHE["subgraph"],
+        join_path=JoinPath(steps=[]),
+        mschema_text=_SCHEMA_CACHE["mschema_text"],
+        matched_entities=[],
+        latency_detail={},
+    )
+
+
+def _get_generator():
+    """模块级单例：复用 MiniMaxGenerator，避免每条初始化 anthropic client。"""
+    global _GENERATOR
+    if _GENERATOR is None:
+        from backend.text2sql.inference.minimax_backend import MiniMaxGenerator
+        _GENERATOR = MiniMaxGenerator(max_tokens=512, temperature=0.0)
+    return _GENERATOR
+
+
+async def _load_mschema() -> str:
+    """一次性查所有零售表的列定义，构建 M-Schema 文本。"""
+    from backend.services.memory.database import db
+    from sqlalchemy import text
+
+    lines = ["# Database: yunxi_agent (PostgreSQL)", "", "## Tables", ""]
+    for tname in _RETAIL_TABLES:
+        lines.append(f"### {tname}")
+        try:
+            async with db.session_factory() as session:
+                result = await session.execute(
+                    text(
+                        "SELECT column_name, data_type, is_nullable "
+                        "FROM information_schema.columns "
+                        "WHERE table_name = :tname ORDER BY ordinal_position"
+                    ),
+                    {"tname": tname},
+                )
+                for row in result:
+                    nullable = "NULL" if row[2] == "YES" else "NOT NULL"
+                    lines.append(f"  - {row[0]}: {row[1]} ({nullable})")
+        except Exception:
+            pass
+        lines.append("")
+    return "\n".join(lines)
+
+
+async def _load_subgraph():
+    """一次性查所有零售表的列定义，构建 Subgraph。"""
+    from backend.services.memory.database import db
+    from backend.text2sql.retrieval.expander import Subgraph, TableInfo, ColumnInfo
+    from sqlalchemy import text
+
+    tables = []
+    for tname in _RETAIL_TABLES:
+        cols = []
+        try:
+            async with db.session_factory() as session:
+                result = await session.execute(
+                    text(
+                        "SELECT column_name, data_type "
+                        "FROM information_schema.columns "
+                        "WHERE table_name = :tname ORDER BY ordinal_position"
+                    ),
+                    {"tname": tname},
+                )
+                for row in result:
+                    is_pk = row[0].endswith("_id") and row[0].startswith(tname.rstrip("s"))
+                    cols.append(ColumnInfo(
+                        column_key=row[0],
+                        column_name=row[0],
+                        data_type=row[1],
+                        is_primary_key=is_pk,
+                    ))
+        except Exception:
+            pass
+        tables.append(TableInfo(
+            table_key=tname,
+            table_name=tname,
+            description="",
+            columns=cols,
+        ))
+    return Subgraph(tables=tables, metrics=[], verified_sqls=[], join_edges=[])
 
 
 def evaluate_one(item: Dict[str, Any], dry: bool = False) -> Dict[str, Any]:

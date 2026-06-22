@@ -163,6 +163,7 @@ class QueryOrchestrator:
         query_logger: Optional[QueryLogger] = None,
         kafka_emitter: Optional[KafkaEmitter] = None,
         generator: Optional[Any] = None,
+        skip_templates: bool = False,
     ) -> None:
         self.context_builder = context_builder
         self.intent_router = intent_router or IntentRouter()
@@ -179,6 +180,7 @@ class QueryOrchestrator:
         self.metrics = t2sql_metrics
         # generator 工厂
         self._generator = generator  # may be None, lazy init
+        self._skip_templates = skip_templates
         # P9-4: 多轮 session 上下文缓存 — key=session_id, value=last (channel, k, model, brand, ...)
         # 进程内 dict,重启即丢(可后续接 Redis);仅供 demo / 短会话使用
         self._session_context: Dict[str, Dict[str, Any]] = {}
@@ -655,13 +657,14 @@ class QueryOrchestrator:
                 )
 
         # 1) P13 retail 域: 先看 retail 模板(直接调 match_template, 不走通用 IntentRouter)
-        retail_routing = self._try_retail_template(question, query_context)
-        if retail_routing is not None:
-            return retail_routing
+        if not self._skip_templates:
+            retail_routing = self._try_retail_template(question, query_context)
+            if retail_routing is not None:
+                return retail_routing
 
         # 2) 路由
         routing: Optional[RoutingResult] = None
-        if query_context is not None:
+        if query_context is not None and not self._skip_templates:
             try:
                 routing = await self.intent_router.route(question, query_context)
             except Exception as e:
@@ -673,7 +676,7 @@ class QueryOrchestrator:
             return "", "chat", routing
 
         # 3) 模板通道
-        if routing is not None and routing.channel == "template" and routing.template_signature is not None:
+        if not self._skip_templates and routing is not None and routing.channel == "template" and routing.template_signature is not None:
             try:
                 sql_str, params = self.template_renderer.render(
                     routing.template_signature, routing.extracted_slots

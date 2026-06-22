@@ -74,10 +74,61 @@ def percentile(values: List[float], p: float) -> float:
 
 # ============== 评测主循环 ==============
 
+# 模块级 schema 缓存：全量表一次性查，所有 item 复用
+_mschema_cache: Dict[str, str] = {}
+
+# 全量零售相关表（LLM 需要看到所有可 JOIN 的表，避免幻觉列名）
+_ALL_TABLES = [
+    "product", "customer", "orders", "order_item", "inventory",
+    "inventory_transaction", "refund", "product_sales_daily",
+    "warehouse", "entity_alias",
+]
+
+
+async def _get_full_mschema() -> str:
+    """全量表 schema，模块级缓存。"""
+    if "__full__" in _mschema_cache:
+        return _mschema_cache["__full__"]
+
+    from backend.services.memory.database import db
+    from sqlalchemy import text
+
+    lines = ["# Database: yunxi_agent (PostgreSQL)", "", "## Tables", ""]
+    for tname in _ALL_TABLES:
+        lines.append(f"### {tname}")
+        async with db.session_factory() as session:
+            result = await session.execute(
+                text(
+                    "SELECT column_name, data_type, is_nullable "
+                    "FROM information_schema.columns "
+                    "WHERE table_name = :tname ORDER BY ordinal_position"
+                ),
+                {"tname": tname},
+            )
+            for row in result:
+                nullable = "NULL" if row[2] == "YES" else "NOT NULL"
+                lines.append(f"  - {row[0]}: {row[1]} ({nullable})")
+        lines.append("")
+    _mschema_cache["__full__"] = "\n".join(lines)
+    return _mschema_cache["__full__"]
+
+
+# 模块级单例：复用 MiniMaxGenerator
+_gen: Any = None
+
+
+def _get_generator():
+    global _gen
+    if _gen is None:
+        from backend.text2sql.inference import MiniMaxGenerator
+        _gen = MiniMaxGenerator(max_tokens=512, temperature=0.0)
+    return _gen
+
 
 async def run_eval(
     items: List[Dict[str, Any]],
     dryrun: bool = True,
+    run_expected: bool = False,
 ) -> Dict[str, Any]:
     """
     跑评测。
@@ -85,13 +136,13 @@ async def run_eval(
     Args:
         items: 评测集 [{question, expected_sql, expected_tables, expected_metrics, expected_intent}]
         dryrun: True = 不连真 PG,只走 Graph 路径(mock generator + mock executor)
+        run_expected: True = 连真 PG 执行 SQL 并对比行数(优先级高于 dryrun 的 mock executor)
     """
     from backend.text2sql.orchestrator import QueryOrchestrator
-    from backend.text2sql.inference import MockGenerator
     from backend.text2sql.executors.readonly_executor import ReadOnlyResult
     from backend.text2sql.intent.router import RoutingResult
     from backend.text2sql.intent.slots import ExtractedSlots
-    from backend.text2sql.intent.templates import template_registry
+    from backend.text2sql.prompts.builder import PromptBuilder
     from backend.text2sql.retrieval.context import QueryContext
     from backend.text2sql.retrieval.expander import Subgraph, TableInfo, ColumnInfo
     from backend.text2sql.retrieval.path_planner import JoinPath
@@ -140,7 +191,9 @@ async def run_eval(
                 dangerous_blocked += 1
             continue
 
-        # mock subgraph:包含 expected_tables
+        # 使用全量表 schema，让 LLM 能看到所有可 JOIN 的表
+        mschema_text = await _get_full_mschema()
+
         subgraph_tables = []
         for t in expected_tables or []:
             subgraph_tables.append(
@@ -160,7 +213,7 @@ async def run_eval(
             retrieved_nodes=[],
             subgraph=subgraph,
             join_path=JoinPath(steps=[]),
-            mschema_text="-- mschema",
+            mschema_text=mschema_text or "-- mschema",
             matched_entities=[],
             latency_detail={"hybrid_ms": 1.0, "expand_ms": 1.0, "plan_ms": 1.0, "mschema_ms": 1.0},
         )
@@ -168,40 +221,47 @@ async def run_eval(
         mock_builder = MagicMock()
         mock_builder.build = AsyncMock(return_value=ctx)
 
-        # 决定 routing:如果 expected_intent 命中且 query_inventory 模板所需槽位能填 → template
-        ts = template_registry.get(expected_intent) if expected_intent else None
-        if ts and "product_id" in (ts.required_slots or []):
-            slots = ExtractedSlots(product_id=1)
-            routing = RoutingResult(
-                channel="template",
-                template_signature=ts,
-                extracted_slots=slots,
-                reason=f"matched:{expected_intent}",
-                candidate_intents=[expected_intent] if expected_intent else [],
-            )
-        else:
-            slots = ExtractedSlots()
-            routing = RoutingResult(
-                channel="model",
-                template_signature=None,
-                extracted_slots=slots,
-                reason="slots_incomplete",
-                candidate_intents=[],
-            )
-
+        # 强制走 model 通道，不匹配模板，全部由 LLM 生成
+        force_model_routing = RoutingResult(
+            channel="model",
+            template_signature=None,
+            extracted_slots=ExtractedSlots(),
+            reason="eval:force_model",
+            candidate_intents=[],
+        )
         mock_router = MagicMock()
-        mock_router.route = AsyncMock(return_value=routing)
+        mock_router.route = AsyncMock(return_value=force_model_routing)
 
-        mock_gen = MagicMock()
-        mock_gen.backend = MagicMock(value="mock")
-        mock_gen.model_path = None
-        mock_gen.generate = AsyncMock(return_value=item.get("expected_sql") or "SELECT 1 LIMIT 50")
+        # 使用 MiniMax API 真实生成 SQL（模块级单例，复用 client）
+        gen = _get_generator()
 
+        # 使用真实 PromptBuilder 构建 prompt
+        prompt_builder = PromptBuilder()
+        # 预构建 prompt（利用 QueryContext.mschema_text）
+        real_prompt = prompt_builder.build(ctx, question) if mschema_text else "-- fake prompt"
         mock_prompt_builder = MagicMock()
-        mock_prompt_builder.build = MagicMock(return_value="-- fake prompt")
+        mock_prompt_builder.build = MagicMock(return_value=real_prompt)
 
-        mock_executor = MagicMock()
-        mock_executor.execute = AsyncMock(side_effect=_mock_execute)
+        # executor: --run-expected 时用真实执行器，否则 mock
+        real_executor = None
+        if run_expected:
+            from backend.text2sql.executors.readonly_executor import ReadOnlyExecutor
+
+            real_executor = ReadOnlyExecutor()
+            executor = real_executor
+        else:
+            mock_executor = MagicMock()
+            mock_executor.execute = AsyncMock(side_effect=_mock_execute)
+            executor = mock_executor
+
+        # 预期行数: --run-expected 时先跑 expected_sql 拿到 golden row_count
+        expected_row_count = None
+        if run_expected and item.get("expected_sql"):
+            try:
+                baseline = await real_executor.execute(item["expected_sql"])
+                expected_row_count = baseline.row_count
+            except Exception:
+                expected_row_count = None
 
         with patch("backend.text2sql.observability.kafka_emitter.kafka_producer") as mock_kafka, \
              patch("backend.text2sql.observability.query_logger.db") as mock_db:
@@ -210,9 +270,10 @@ async def run_eval(
             orch = QueryOrchestrator(
                 context_builder=mock_builder,
                 intent_router=mock_router,
-                generator=mock_gen,
-                executor=mock_executor,
-                prompt_builder=mock_prompt_builder,
+                generator=gen,
+                executor=executor,
+                prompt_builder=prompt_builder,
+                skip_templates=True,
             )
             t0 = time.perf_counter()
             result = await orch.process(
@@ -248,8 +309,13 @@ async def run_eval(
         else:
             column_recalls.append(0.0)
 
-        # SQL 执行行数一致性(简化:执行成功就当 1)
-        if result.state == "ANSWER_RENDERED":
+        # SQL 执行行数一致性
+        if run_expected and expected_row_count is not None:
+            # 真实模式: 比较生成 SQL 的执行行数与 expected_sql 的行数
+            actual_rc = result.read_only_result.row_count if result.read_only_result else None
+            if actual_rc is not None and actual_rc == expected_row_count:
+                sql_match += 1
+        elif result.state == "ANSWER_RENDERED":
             sql_match += 1
 
     # 汇总
@@ -258,7 +324,8 @@ async def run_eval(
         "timestamp": datetime.now().isoformat(),
         "tier": "DEV",  # 由调用方覆盖
         "total": n,
-        "dryrun": dryrun,
+        "dryrun": dryrun and not run_expected,
+        "run_expected": run_expected,
         "channel": {
             "template_hits": template_hits,
             "template_hit_rate": round(template_hits / max(n, 1), 4),
@@ -356,9 +423,9 @@ def main() -> int:
         return 1
 
     print(f"loaded {len(items)} eval items from {eval_path}")
-    print(f"tier={args.tier} dryrun={args.dryrun}")
+    print(f"tier={args.tier} dryrun={args.dryrun} run_expected={args.run_expected}")
 
-    report = asyncio.run(run_eval(items, dryrun=args.dryrun))
+    report = asyncio.run(run_eval(items, dryrun=args.dryrun, run_expected=args.run_expected))
     report["tier"] = args.tier
 
     # 输出报告

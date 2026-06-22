@@ -25,6 +25,7 @@ class Text2SqlBackend(str, Enum):
     MLX = "mlx"
     VLLM = "vllm"
     MOCK = "mock"
+    MINIMAX = "minimax"
 
 
 # ============== Mock Generator ==============
@@ -266,6 +267,12 @@ def get_generator() -> Union[MLXGenerator, MockGenerator]:
     if backend_str == "mock":
         logger.info("Text2Sql 工厂: 使用 MOCK 后端")
         return MockGenerator()
+
+    if backend_str == "minimax":
+        from backend.text2sql.inference.minimax_backend import MiniMaxGenerator
+
+        logger.info(f"Text2Sql 工厂: 使用 MiniMax 后端 (model={settings.DEFAULT_MODEL})")
+        return MiniMaxGenerator()
 
     if backend_str == "vllm":
         # 本期不实现 vLLM 客户端 — 留 stub,P10/P12 接 OpenAI 兼容 server 时再补

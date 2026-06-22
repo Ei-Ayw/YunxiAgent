@@ -19,8 +19,8 @@ const userStore = useUserStore()
 const chatStore = useChatStore()
 
 const mode = ref('login')  // 'login' | 'register'
-const username = ref('')
-const password = ref('')
+const username = ref('demo')
+const password = ref('123456')
 const displayName = ref('')
 const showPassword = ref(false)
 const isSubmitting = ref(false)
@@ -132,6 +132,16 @@ const onForgotPassword = () => {
         <h1 class="brand-title accent-gradient-text">Yunxi Agent</h1>
       </div>
       <p class="tagline">{{ tagline }}</p>
+
+      <!-- 演示账号提示(客户演示模式) -->
+      <div v-if="mode === 'login'" class="demo-hint">
+        <span class="demo-hint-icon">💡</span>
+        <span class="demo-hint-text">
+          演示账号已预填,直接点击
+          <strong>登录</strong>
+          即可
+        </span>
+      </div>
 
       <form class="login-form" @submit.prevent="onSubmit" autocomplete="on">
         <label class="field">
@@ -286,10 +296,32 @@ const onForgotPassword = () => {
 }
 
 .tagline {
-  margin: 0 0 28px;
+  margin: 0 0 16px;
   color: var(--text-secondary);
   font-size: 13.5px;
   letter-spacing: -0.01em;
+}
+
+/* 演示账号提示 — 客户演示用 */
+.demo-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-bottom: 20px;
+  background: rgba(0, 113, 227, 0.08);
+  border: 1px solid rgba(0, 113, 227, 0.2);
+  border-radius: 10px;
+  font-size: 13px;
+  color: var(--accent);
+}
+.demo-hint-icon {
+  font-size: 16px;
+  flex-shrink: 0;
+}
+.demo-hint-text strong {
+  font-weight: 600;
+  margin: 0 2px;
 }
 
 .login-form {
