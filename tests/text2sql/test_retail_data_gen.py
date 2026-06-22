@@ -7,7 +7,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from backend.text2sql.generation.retail_preset import (
+from tools.offline.generation.retail_preset import (
     RetailPreset,
     build_retail_preset,
     env_scale,
@@ -45,7 +45,7 @@ def test_build_retail_preset_demo_fallback():
 
 def test_orchestrator_accepts_retail_1m(monkeypatch):
     """orchestrator.run_retail() 读 T2SQL_GEN_SCALE=retail_1M, 不抛 NotImplemented。"""
-    from backend.text2sql.generation import orchestrator as gen_orch
+    from tools.offline.generation import orchestrator as gen_orch
     monkeypatch.setenv("T2SQL_GEN_SCALE", "retail_1M")
     # 不真跑(可能没 DB),只验入口路径存在且可调用 build_retail_preset
     p = build_retail_preset(env_scale())

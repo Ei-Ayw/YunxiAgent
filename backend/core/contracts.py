@@ -48,46 +48,10 @@ class SqlTraceEvent(_Base):
     confidence: Optional[float] = None
 
 
-class ArchiveEvent(_Base):
-    """P3: 会话结束异步归档事件 (Kafka: memory.archive)。"""
-    trace_id: str
-    session_id: str
-    user_id: str
-    summary_text: str
-    topic: str = ""
-    message_count: int = 0
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-
-
-class FeedbackEvent(_Base):
-    """P3: 用户反馈事件 (Kafka: feedback.events)。"""
-    trace_id: Optional[str] = None
-    session_id: str
-    user_id: str
-    message_id: str
-    rating: Literal["up", "down", "1", "2", "3", "4", "5"]
-    comment: Optional[str] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-
-
 class SqlVerdict(_Base):
-    """P4: 验证器对一次 SQL 生成给出的判定 + 证据。"""
+    """验证器对一次 SQL 生成给出的判定 + 证据。"""
     trace_id: str
     verdict: Literal["correct", "wrong", "partial", "refused"]
     confidence: float = Field(ge=0.0, le=1.0)
     evidence: Dict[str, Any] = Field(default_factory=dict)
     rationale: str = ""
-
-
-class FlywheelSample(_Base):
-    """P4: 一条训练样本,供 SFT/DPO/RLVR 共用。"""
-    task: Literal["text2sql", "sql_repair", "preference", "refusal"]
-    nl: str
-    schema: Dict[str, Any] = Field(default_factory=dict)
-    sql: str = ""
-    preferred_sql: str = ""
-    rejected_sql: str = ""
-    reward: Optional[float] = None
-    source: Literal["archive", "feedback", "verifier"] = "archive"
-    trace_id: str
-    created_at: datetime = Field(default_factory=datetime.utcnow)

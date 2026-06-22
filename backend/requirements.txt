@@ -5,7 +5,6 @@ pydantic
 pydantic-settings
 python-dotenv
 httpx
-ddgs
 aiosqlite
 tiktoken
 numpy
@@ -16,7 +15,6 @@ pytest-asyncio
 redis[hiredis]>=5.0.0
 asyncpg
 sqlalchemy>=2.0.0
-aiokafka>=0.10.0
 langfuse>=2.0.0
 anthropic>=0.40.0
 # Text-to-SQL 子系统(text2sql/)的依赖(P6-P12)

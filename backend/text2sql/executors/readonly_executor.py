@@ -1,34 +1,41 @@
 """
-P10: ReadOnlyExecutor — 强化只读执行器(包装 sql_executor)。
+P10: ReadOnlyExecutor — 安全只读 SQL 执行器。
 
-强化点(在 sql_executor 已有黑名单基础上):
+安全措施:
+  - 关键词黑名单(DML/DDL 拦截)
+  - 起始关键词白名单(SELECT/WITH)
+  - 多语句检测(禁止 ; 分隔)
   - SET LOCAL statement_timeout / lock_timeout / idle_in_transaction_session_timeout
   - SET TRANSACTION READ ONLY
-  - 单条 SQL 用 `SET LOCAL ... ; {sql}` 在单次 db.execute 中执行
-  - 行数 ≤ 100(本模块更严格,sql_executor 默认 1000)
-  - 列数 ≤ 50(沿用 _check_columns)
-  - 单行数字自动 min/max/avg(沿用 summary 生成)
+  - 行数/列数上限保护
+  - PG 错误分类
 
 设计原则:
-  - 包装, 不重写 sql_executor
+  - 自包含,不依赖外部 sql_executor
   - 失败时 throw ReadOnlyExecutionError(error_type)
   - Py3.9 兼容: 全 Optional[X]
 """
 from __future__ import annotations
 
-import json
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.core.logger import logger
 from backend.services.memory.database import db
-from backend.services.sql_executor import sql_executor, SQLExecutionError
 
 
 # ============== 常量 ==============
+
+FORBIDDEN_KEYWORDS = frozenset({
+    "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE",
+    "TRUNCATE", "GRANT", "REVOKE", "EXECUTE", "CALL",
+    "COPY", "VACUUM", "REINDEX", "CLUSTER",
+})
+
+ALLOWED_START_KEYWORDS = frozenset({"SELECT", "WITH"})
 
 _DEFAULT_STATEMENT_TIMEOUT_MS = 800
 _DEFAULT_LOCK_TIMEOUT_MS = 100
@@ -70,13 +77,16 @@ class ReadOnlyExecutionError(Exception):
 
 class ReadOnlyExecutor:
     """
-    强化只读执行器。
+    安全只读 SQL 执行器。
 
-    与 sql_executor 的差异:
-      1) 单次执行包 SET LOCAL ... SET TRANSACTION READ ONLY,确保只读
-      2) 行数上限更低(100 vs 1000)
-      3) 输出结构化 Pydantic
+    特性:
+      1) SQL 黑名单 + 白名单 + 多语句检测
+      2) 事务内 SET LOCAL ... + SET TRANSACTION READ ONLY
+      3) 行数上限 100, 列数上限 50
+      4) 输出结构化 Pydantic
     """
+
+    MAX_COLUMNS = 50
 
     def __init__(
         self,
@@ -92,11 +102,81 @@ class ReadOnlyExecutor:
         self.lock_timeout_ms = lock_timeout_ms
         self.idle_in_tx_timeout_ms = idle_in_tx_timeout_ms
 
+    # ==================================================================
+    # SQL 安全校验 (原 sql_executor 逻辑内联)
+    # ==================================================================
+
+    @staticmethod
+    def _strip_comments(sql: str) -> str:
+        """去掉 SQL 中的单行(-- )和多行(/* */)注释。"""
+        sql = re.sub(r"/\*.*?\*/", "", sql, flags=re.DOTALL)
+        sql = re.sub(r"--.*$", "", sql, flags=re.MULTILINE)
+        return sql
+
+    def _check_columns(self, sql: str) -> None:
+        """列数超 MAX_COLUMNS 拒绝,防止被滥用做全表导出。"""
+        m = re.search(r"SELECT\s+(.*?)\s+FROM", sql, flags=re.IGNORECASE | re.DOTALL)
+        if not m:
+            return
+        cols_raw = m.group(1).strip()
+        if cols_raw == "*":
+            return
+        cols = [c.strip() for c in cols_raw.split(",") if c.strip()]
+        if len(cols) > self.MAX_COLUMNS:
+            raise ReadOnlyExecutionError(
+                f"列数 {len(cols)} 超过 {self.MAX_COLUMNS} 上限,可能被滥用",
+                error_type="too_many_columns",
+            )
+
+    def _validate_sql(self, sql: str) -> str:
+        """
+        SQL 安全校验:
+        1. 关键词黑名单
+        2. 起始关键词白名单
+        3. 多语句检测（禁止 ; 分隔的多条 SQL）
+        """
+        sql_trimmed = sql.strip()
+
+        if not sql_trimmed:
+            raise ReadOnlyExecutionError("SQL 为空", error_type="empty_sql")
+
+        # 多语句检测
+        stripped_for_semicolon = sql_trimmed.rstrip(";").strip()
+        if ";" in stripped_for_semicolon:
+            raise ReadOnlyExecutionError(
+                "禁止多语句执行(检测到分号分隔的多条 SQL)",
+                error_type="multi_statement",
+            )
+
+        # 起始关键词白名单
+        first_word = sql_trimmed.split()[0].upper()
+        if first_word not in ALLOWED_START_KEYWORDS:
+            raise ReadOnlyExecutionError(
+                f"只允许 SELECT 或 WITH 查询,检测到起始关键词: {first_word}",
+                error_type="forbidden_start_keyword",
+            )
+
+        # 关键词黑名单
+        sql_no_comments = self._strip_comments(sql_trimmed)
+        tokens = re.findall(r"[a-zA-Z_]+", sql_no_comments)
+        for token in tokens:
+            if token.upper() in FORBIDDEN_KEYWORDS:
+                raise ReadOnlyExecutionError(
+                    f"禁止的关键词: {token.upper()}",
+                    error_type="forbidden_keyword",
+                )
+
+        return sql_trimmed
+
+    # ==================================================================
+    # 主入口
+    # ==================================================================
+
     async def execute(self, sql: str) -> ReadOnlyResult:
         """
         主入口。
 
-        :param sql: 已通过 SqlGlotValidator 校验的 SQL
+        :param sql: 待执行的 SQL
         :return: ReadOnlyResult
         :raises ReadOnlyExecutionError: 失败时
         """
@@ -105,19 +185,16 @@ class ReadOnlyExecutor:
 
         sql_clean = sql.strip().rstrip(";").strip()
 
-        # 1) 复用 sql_executor 的 _validate_sql 做黑名单二次校验
-        try:
-            safe_sql = sql_executor._validate_sql(sql_clean)  # noqa: SLF001
-        except SQLExecutionError as e:
-            raise ReadOnlyExecutionError(str(e), error_type=e.error_type) from e
+        # 1) 列数硬上限校验
+        self._check_columns(sql_clean)
 
-        # 2) LIMIT 保护(sql_executor 内部也有,这里再追加一道)
+        # 2) 安全校验(黑名单/白名单/多语句)
+        safe_sql = self._validate_sql(sql_clean)
+
+        # 3) LIMIT 保护
         final_sql = self._add_limit(safe_sql)
 
-        # 3) 执行
-        #    asyncpg 不支持 multi-statement prepared statement —
-        #    用 db.session_factory 开一个事务,先后跑 SET LOCAL + 查询,
-        #    事务结束自动 commit/rollback。事务结束 SET LOCAL 自动失效。
+        # 4) 执行
         logger.info(f"ReadOnlyExecutor: 执行 {final_sql[:200]}...")
         t0 = time.perf_counter()
         try:
@@ -125,7 +202,6 @@ class ReadOnlyExecutor:
         except Exception as e:
             error_msg = str(e)
             logger.warning(f"ReadOnlyExecutor: 查询失败: {error_msg[:200]}")
-            # 解析 PG 错误码
             error_type = self._classify_error(error_msg)
             raise ReadOnlyExecutionError(
                 f"SQL 执行失败: {error_msg[:500]}",
@@ -185,7 +261,6 @@ class ReadOnlyExecutor:
         """追加 LIMIT 保护(若没有)。"""
         sql_upper = sql.upper().rstrip(";").strip()
         if "LIMIT" in sql_upper:
-            # 检查是否过大
             m = re.search(r"LIMIT\s+(\d+)", sql_upper)
             if m and int(m.group(1)) > self.max_rows:
                 sql = re.sub(
@@ -197,35 +272,15 @@ class ReadOnlyExecutor:
             return sql
         return f"{sql.rstrip(';')} LIMIT {self.max_rows}"
 
-    def _wrap_with_safety(self, sql: str) -> str:
-        """
-        用 SET LOCAL + SET TRANSACTION READ ONLY 包裹单条 SQL(供 _run_in_readonly_tx 用)。
-
-        注意:SET LOCAL 只在当前事务内有效,asyncpg 走 text(query) 单语句,
-        本身不在事务里 — 但 SET TRANSACTION READ ONLY 仍能在 auto-commit 下生效。
-        """
-        parts = [
-            f"SET LOCAL statement_timeout = '{self.statement_timeout_ms}ms'",
-            f"SET LOCAL lock_timeout = '{self.lock_timeout_ms}ms'",
-            f"SET LOCAL idle_in_transaction_session_timeout = '{self.idle_in_tx_timeout_ms}ms'",
-            "SET TRANSACTION READ ONLY",
-            sql.rstrip(";").strip(),
-        ]
-        return ";\n".join(parts) + ";"
-
     async def _run_in_readonly_tx(self, sql: str) -> List[Dict[str, Any]]:
         """
         在事务内先后跑 SET LOCAL + SET TRANSACTION READ ONLY + 业务 SQL。
-
-        asyncpg prepared statement 不支持多语句,所以用事务包装。
-        事务结束自动 commit,SET LOCAL 跟着失效 — 干净。
+        事务结束自动 commit,SET LOCAL 跟着失效。
         """
         from sqlalchemy import text as _sql_text
 
-        # 用 session_factory 开一个事务
         async with db.session_factory() as session:
             async with session.begin():
-                # 1) SET LOCAL
                 await session.execute(
                     _sql_text(
                         f"SET LOCAL statement_timeout = '{self.statement_timeout_ms}ms'"
@@ -242,9 +297,7 @@ class ReadOnlyExecutor:
                         f"'{self.idle_in_tx_timeout_ms}ms'"
                     )
                 )
-                # 2) SET TRANSACTION READ ONLY
                 await session.execute(_sql_text("SET TRANSACTION READ ONLY"))
-                # 3) 业务 SQL
                 result = await session.execute(_sql_text(sql), {})
                 return [dict(row) for row in result.mappings()]
 
@@ -314,7 +367,6 @@ class ReadOnlyExecutor:
             parts.append("(结果已截断)")
         parts.append(f"耗时 {elapsed_ms}ms")
         parts.append(f"涉及字段: {col_names}")
-        # 单行数字 → min/max/avg
         if rc >= 1 and cc >= 1:
             for col in columns:
                 vals = []

@@ -19,7 +19,6 @@ if root_path not in sys.path:
 
 import uvicorn
 import os
-import asyncio
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -40,7 +39,6 @@ from backend.services.skill_manager import skill_manager
 from backend.services.memory.database import db
 from backend.services.memory.session_cache import session_cache
 from backend.services.cache_service import global_cache
-from backend.services.kafka_producer import kafka_producer
 from backend.api.dependencies import initialize_global_dependencies, global_history_retriever
 
 @asynccontextmanager
@@ -62,54 +60,11 @@ async def lifespan(app: FastAPI):
     await mcp_manager.initialize_all()
     # 4. 初始化语义化技能系统
     skill_manager.reload_skills()
-    # 5. 启动 Kafka 归档生产者 (B-7) —— 未启用时 no-op
-    await kafka_producer.start()
-    # 6. P3: 启动 FlywheelConsumer (消费 sql.trace / feedback.events)
-    try:
-        from backend.services.kafka_consumer import FlywheelConsumer
-        from backend.services.feedback_scorer import upload_feedback_score
-        # P4 会注入 on_sql_trace_event;若该符号不存在则仅启用 feedback 通道
-        on_sql = None
-        try:
-            from backend.training.dataset_builder import on_sql_trace_event as on_sql
-        except ImportError:
-            pass
-
-        async def _on_fb(ev):
-            await upload_feedback_score(ev)
-
-        async def _on_sql(ev):
-            if on_sql is not None:
-                await on_sql(ev)
-
-        flywheel_consumer = FlywheelConsumer(
-            on_sql_trace=_on_sql, on_feedback=_on_fb,
-        )
-        app.state.flywheel_consumer = flywheel_consumer
-        app.state.flywheel_task = asyncio.create_task(
-            flywheel_consumer.start(), name="flywheel-consumer"
-        )
-    except Exception as _e:
-        logger.debug(f"FlywheelConsumer 启动失败(降级): {_e}")
-
     yield
 
     # --- 停止阶段 ---
     logger.info("正在关闭服务连接...")
-    # P3: 停止 FlywheelConsumer
-    fc = getattr(app.state, "flywheel_consumer", None)
-    if fc is not None:
-        fc.stop()
-    task = getattr(app.state, "flywheel_task", None)
-    if task is not None:
-        task.cancel()
-        try:
-            await task
-        except (asyncio.CancelledError, Exception):
-            pass
     await mcp_manager.stop_all()
-    # 关闭 Kafka 归档生产者 (B-7)
-    await kafka_producer.stop()
     # 关闭全局缓存
     await global_cache.close()
     # 关闭限流器 Redis 连接 (B-8)

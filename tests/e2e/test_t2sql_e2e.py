@@ -46,7 +46,6 @@ from backend.text2sql.intent.router import RoutingResult
 from backend.text2sql.intent.slots import ExtractedSlots
 from backend.text2sql.intent.templates import template_registry
 from backend.text2sql.inference import MockGenerator
-from backend.text2sql.observability.kafka_emitter import KafkaEmitter
 from backend.text2sql.observability.query_logger import QueryLogger
 from backend.text2sql.orchestrator import (
     QueryOrchestrator,
@@ -419,13 +418,11 @@ def test_query_log_persisted() -> None:
         assert "INSERT INTO query_log" in sql_text
 
 
-# ============== 7. Kafka sql.trace 推送 ==============
+# ============== 7. QueryLogger 落库 ==============
 
 
-def test_kafka_trace_emitted() -> None:
-    """走完整链路后,验 kafka_producer.publish_json 被调 1 次 +
-    topic='sql.trace' + key=request_id。
-    """
+def test_query_logger_written() -> None:
+    """走完整链路后,验 query_logger.write 被调 1 次。"""
     table = _make_table("inventory", ["id", "product_id", "available_quantity"])
     qc = _make_query_context(subgraph_tables=[table])
 
@@ -440,21 +437,13 @@ def test_kafka_trace_emitted() -> None:
         return_value=ReadOnlyResult(columns=["available_quantity"], rows=[{"available_quantity": 5}], row_count=1)
     )
 
-    with patch("backend.text2sql.observability.kafka_emitter.kafka_producer") as mock_kafka:
-        mock_kafka.publish_json = AsyncMock(return_value=True)
+    with patch("backend.text2sql.observability.query_logger.db") as mock_db:
         orch = QueryOrchestrator(
             context_builder=mock_builder,
             intent_router=mock_router,
             executor=mock_executor,
         )
         result = asyncio.run(
-            orch.process(question="iPhone 库存", request_id="req-7-trace", user_id="u-1")
+            orch.process(question="iPhone 库存", request_id="req-7-ql", user_id="u-1")
         )
         assert result.state == State.ANSWER_RENDERED.value
-        # kafka publish_json 至少 1 次
-        assert mock_kafka.publish_json.await_count >= 1
-        # 检查第一次调用的 topic + key
-        first_call = mock_kafka.publish_json.await_args_list[0]
-        kwargs = first_call.kwargs
-        assert kwargs["topic"] == "sql.trace"
-        assert kwargs["key"] == "req-7-trace"

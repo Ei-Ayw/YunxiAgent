@@ -41,7 +41,6 @@ from backend.text2sql.guard.sqlglot_validator import (
     SqlGlotValidator,
     ValidationResult,
 )
-from backend.text2sql.observability.kafka_emitter import KafkaEmitter
 from backend.text2sql.observability.metrics import PrometheusMetrics
 from backend.text2sql.observability.query_logger import QueryLogger
 from backend.text2sql.orchestrator import (
@@ -467,38 +466,10 @@ class TestQueryOrchestrator:
         assert result.state == State.SYSTEM_ERROR.value
         assert result.error_type is not None
 
-    @pytest.mark.asyncio
-    async def test_18_kafka_event_serialization_and_publish(self):
-        """SqlTraceEvent 序列化 + Kafka publish_json mock。"""
-        with patch(
-            "backend.text2sql.observability.kafka_emitter.kafka_producer"
-        ) as mock_kafka:
-            mock_kafka.publish_json = AsyncMock(return_value=True)
-            emitter = KafkaEmitter(topic="sql.trace")
-            result = QueryOrchestratorResult(
-                request_id="r-5",
-                state=State.ANSWER_RENDERED.value,
-                channel="model",
-                original_question="q",
-                generated_sql="SELECT 1",
-                final_sql="SELECT 1 LIMIT 100",
-            )
-            ok = await emitter.emit_sql_trace(
-                result, request_id="r-5", user_id="u-1", session_id="s-1"
-            )
-            assert ok is True
-            # publish_json 被调 1 次
-            mock_kafka.publish_json.assert_awaited_once()
-            # 检查传参
-            call_kwargs = mock_kafka.publish_json.await_args.kwargs
-            event = call_kwargs["value"]
-            assert event["trace_id"] == "r-5"
-            assert event["nl"] == "q"
-            assert event["status"] in ("ok", "sql_error", "safety_reject", "no_table")
 
 
 # ===========================================================
-# 19: QueryLogger 落库 mock
+# 18: QueryLogger 落库 mock
 # ===========================================================
 
 

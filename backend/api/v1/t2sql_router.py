@@ -4,7 +4,7 @@ P10: t2sql_router — Text-to-SQL 业务 API。
 端点:
   POST /t2sql/query    : 同步接口(等全跑完返 QueryOrchestratorResult)
   POST /t2sql/stream   : SSE 流式
-  POST /t2sql/feedback : 写 FeedbackEvent 到 Kafka
+  POST /t2sql/feedback : 记录用户反馈
   GET  /t2sql/health   : 健康检查 + 返 backend 类型
   GET  /t2sql/metrics  : Prometheus exposition
 
@@ -28,9 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.dependencies import CurrentUser, get_current_user
 from backend.core.config import settings
-from backend.core.contracts import FeedbackEvent
 from backend.core.logger import logger
-from backend.services.kafka_producer import kafka_producer
 from backend.text2sql.inference import get_generator
 from backend.text2sql.observability.metrics import t2sql_metrics
 from backend.text2sql.orchestrator import (
@@ -236,23 +234,15 @@ async def t2sql_feedback(
     payload: FeedbackRequestT2SQL,
     current_user: CurrentUser = Depends(get_current_user),
 ) -> Dict[str, Any]:
-    """写 FeedbackEvent 到 Kafka(feedback.events topic)。"""
+    """记录用户反馈到日志。"""
     if payload.rating not in ("up", "down", "1", "2", "3", "4", "5"):
         raise HTTPException(status_code=400, detail="rating 非法")
     try:
-        event = FeedbackEvent(
-            trace_id=payload.trace_id,
-            session_id="t2sql",  # text2sql 没有传统 session
-            user_id=current_user.id,
-            message_id=payload.message_id,
-            rating=payload.rating,  # type: ignore[arg-type]
-            comment=payload.comment,
+        logger.info(
+            f"t2sql_feedback: rating={payload.rating} trace_id={payload.trace_id} "
+            f"message_id={payload.message_id} comment={payload.comment}"
         )
-        topic = getattr(settings, "KAFKA_TOPIC_FEEDBACK", "feedback.events")
-        ok = await kafka_producer.publish_json(
-            topic=topic, key=current_user.id, value=event.model_dump(mode="json")
-        )
-        return {"status": "ok" if ok else "degraded", "kafka_published": ok}
+        return {"status": "ok"}
     except Exception as e:
         logger.exception(f"t2sql_feedback: 异常: {e}")
         return {"status": "degraded", "error": str(e)[:200]}

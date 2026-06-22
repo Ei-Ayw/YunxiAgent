@@ -49,7 +49,6 @@ from backend.text2sql.inference import (
 )
 from backend.text2sql.intent.render import TemplateRenderer
 from backend.text2sql.intent.router import IntentRouter, RoutingResult
-from backend.text2sql.observability.kafka_emitter import KafkaEmitter
 from backend.text2sql.observability.metrics import t2sql_metrics
 from backend.text2sql.observability.query_logger import QueryLogger
 from backend.text2sql.prompts.builder import PromptBuilder
@@ -144,7 +143,6 @@ class QueryOrchestrator:
       - result_validator: ResultValidator
       - response_renderer: ResponseRenderer
       - query_logger    : QueryLogger
-      - kafka_emitter   : KafkaEmitter
       - metrics         : PrometheusMetrics(默认全局 t2sql_metrics)
     """
 
@@ -161,7 +159,6 @@ class QueryOrchestrator:
         result_validator: Optional[ResultValidator] = None,
         response_renderer: Optional[ResponseRenderer] = None,
         query_logger: Optional[QueryLogger] = None,
-        kafka_emitter: Optional[KafkaEmitter] = None,
         generator: Optional[Any] = None,
         skip_templates: bool = False,
     ) -> None:
@@ -176,7 +173,6 @@ class QueryOrchestrator:
         self.result_validator = result_validator or ResultValidator()
         self.response_renderer = response_renderer or ResponseRenderer()
         self.query_logger = query_logger or QueryLogger()
-        self.kafka_emitter = kafka_emitter or KafkaEmitter()
         self.metrics = t2sql_metrics
         # generator 工厂
         self._generator = generator  # may be None, lazy init
@@ -821,10 +817,6 @@ class QueryOrchestrator:
         # P9-4: 保存本次 query 的关键 slot 给下次 carry-over
         try:
             self._save_session_context(session_id, result)
-        except Exception:
-            pass
-        try:
-            await self.kafka_emitter.emit_sql_trace(result, request_id, user_id, session_id)
         except Exception:
             pass
 

@@ -265,7 +265,7 @@ def _all_pks(pks: Dict[str, List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
 class TestGraphBuilder(unittest.TestCase):
     def test_extract_schema_nodes(self) -> None:
         async def run() -> int:
-            from backend.text2sql.graph.builder import GraphBuilder
+            from tools.offline.graph.builder import GraphBuilder
 
             mock_db = MockDB()
             builder = GraphBuilder(db_conn=mock_db)
@@ -282,7 +282,7 @@ class TestGraphBuilder(unittest.TestCase):
 
     def test_extract_fk_edges(self) -> None:
         async def run() -> int:
-            from backend.text2sql.graph.builder import GraphBuilder
+            from tools.offline.graph.builder import GraphBuilder
 
             mock_db = MockDB()
             builder = GraphBuilder(db_conn=mock_db)
@@ -304,11 +304,11 @@ class TestGraphBuilder(unittest.TestCase):
 class TestMetricLoader(unittest.TestCase):
     def test_load_from_yaml(self) -> None:
         async def run() -> int:
-            from backend.text2sql.graph.metrics import MetricLoader
+            from tools.offline.graph.metrics import MetricLoader
 
             mock_db = MockDB()
             # 先建 schema 节点,这样 metric 写边时能找到 TABLE/COLUMN 节点
-            from backend.text2sql.graph.builder import GraphBuilder
+            from tools.offline.graph.builder import GraphBuilder
             await GraphBuilder(db_conn=mock_db).extract_schema_nodes()
 
             loader = MetricLoader(db_conn=mock_db)
@@ -365,7 +365,7 @@ class TestMetricLoader(unittest.TestCase):
 class TestAliasGenerator(unittest.TestCase):
     def test_generate_for_100_products(self) -> None:
         async def run() -> int:
-            from backend.text2sql.graph.aliases import AliasGenerator, _gen_typo
+            from tools.offline.graph.aliases import AliasGenerator, _gen_typo
 
             mock_db = MockDB()
             gen = AliasGenerator(db_conn=mock_db)
@@ -396,7 +396,7 @@ class TestGraphExporter(unittest.TestCase):
     def test_load_to_memory(self) -> None:
         async def run() -> int:
             import networkx as nx
-            from backend.text2sql.graph.exporter import GraphExporter
+            from tools.offline.graph.exporter import GraphExporter
 
             mock_db = MockDB()
             # 预置 5 节点 5 边
@@ -452,7 +452,7 @@ class TestGraphExporter(unittest.TestCase):
 
     def test_dump_and_load_snapshot(self) -> None:
         async def run() -> int:
-            from backend.text2sql.graph.exporter import GraphExporter
+            from tools.offline.graph.exporter import GraphExporter
 
             mock_db = MockDB()
             # 注入 3 节点 2 边
@@ -499,8 +499,8 @@ class TestGraphExporter(unittest.TestCase):
 class TestBuildAllIntegration(unittest.TestCase):
     def test_build_all_smoke(self) -> None:
         async def run() -> int:
-            from backend.text2sql.graph.builder import GraphBuilder
-            from backend.text2sql.graph.exporter import GraphExporter
+            from tools.offline.graph.builder import GraphBuilder
+            from tools.offline.graph.exporter import GraphExporter
 
             mock_db = MockDB()
             builder = GraphBuilder(db_conn=mock_db)

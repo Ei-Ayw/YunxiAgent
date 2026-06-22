@@ -97,10 +97,6 @@ class Settings(BaseSettings):
     ZHIPU_WEB_SEARCH_CONTENT_SIZE: str = "medium"
     ZHIPU_WEB_SEARCH_TIMEOUT_SEC: float = 15.0
 
-    # 兼容旧版多源搜索配置（已废弃）
-    SEARCH_PROVIDERS_ORDER: str = "ddg,searx"
-    SEARX_BASE_URLS: str = "https://paulgo.io;https://priv.au;https://searx.be"
-
     # ======================== 记忆系统配置 ========================
     # Token 预算配置
     TOKEN_WINDOW_SIZE: int = 8192        # 模型上下文窗口大小
@@ -160,14 +156,6 @@ class Settings(BaseSettings):
     IDEMPOTENCY_TTL_SEC: int = 300                     # 响应快照缓存时长 (5 分钟)
     IDEMPOTENCY_INFLIGHT_TTL: int = 30                 # in-flight 锁时长
 
-    # Kafka 配置 (B-7 异步归档)
-    KAFKA_ENABLED: bool = True                        # 未开启时回落 retriever 直调
-    KAFKA_BOOTSTRAP_SERVERS: str = "localhost:9092"
-    KAFKA_ARCHIVE_TOPIC: str = "memory.archive"
-    KAFKA_ARCHIVE_DLQ: str = "memory.archive.dlq"
-    KAFKA_CONSUMER_GROUP: str = "yunxi-archive-worker"
-    KAFKA_MAX_RETRY: int = 3                           # 消费失败重试次数，超过进入 DLQ
-
     # Langfuse LLM 可观测性（Cloud SaaS）
     # 三个变量全部设置时启用；任一缺失则进入 no-op 模式
     # LANGFUSE_HOST 兼容旧命名；LANGFUSE_BASE_URL 为新标准命名
@@ -211,21 +199,6 @@ class Settings(BaseSettings):
     METADATA_TIME_DECAY_HALF_LIFE_DAYS: int = 30
     METADATA_HNSW_M: int = 32
     METADATA_HNSW_EF_CONSTRUCTION: int = 200
-
-    # F0/P3 Observability
-    KAFKA_TOPIC_ARCHIVE: str = "memory.archive"
-    KAFKA_TOPIC_FEEDBACK: str = "feedback.events"
-    KAFKA_TOPIC_SQL_TRACE: str = "sql.trace"
-    KAFKA_DLQ_TOPIC: str = "yunxi.dlq"
-    KAFKA_CONSUMER_GROUP_FLYWHEEL: str = "flywheel-builder"
-
-    # F0/P4 Flywheel
-    FLYWHEEL_MIN_SAMPLES_BATCH: int = 64
-    FLYWHEEL_VERIFIER_MODEL: str = "MiniMax-M3"
-    FLYWHEEL_REWARD_HIGH: float = 1.0
-    FLYWHEEL_REWARD_LOW: float = -1.0
-    FLYWHEEL_RLVR_BATCH: int = 16
-    FLYWHEEL_RLVR_KL_COEF: float = 0.05
 
     # 指向项目根目录的 .env 文件
     model_config = SettingsConfigDict(

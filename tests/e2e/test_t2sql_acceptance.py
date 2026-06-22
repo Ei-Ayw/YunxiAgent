@@ -33,7 +33,6 @@ from backend.text2sql.guard.sqlglot_validator import SqlGlotValidator
 from backend.text2sql.intent.router import IntentRouter, RoutingResult
 from backend.text2sql.intent.slots import ExtractedSlots
 from backend.text2sql.inference import MockGenerator
-from backend.text2sql.observability.kafka_emitter import KafkaEmitter
 from backend.text2sql.observability.query_logger import QueryLogger
 from backend.text2sql.orchestrator import QueryOrchestrator
 from backend.text2sql.retrieval.context import (
@@ -286,9 +285,7 @@ def test_p95_latency_template() -> None:
         return_value=ReadOnlyResult(columns=["available_quantity"], rows=[{"available_quantity": 1}], row_count=1)
     )
 
-    with patch("backend.text2sql.observability.kafka_emitter.kafka_producer") as mock_kafka, \
-         patch("backend.text2sql.observability.query_logger.db") as mock_db:
-        mock_kafka.publish_json = AsyncMock(return_value=True)
+    with patch("backend.text2sql.observability.query_logger.db") as mock_db:
         mock_db.execute = AsyncMock()
         orch = QueryOrchestrator(
             context_builder=mock_builder,
@@ -339,9 +336,7 @@ def test_p95_latency_model() -> None:
         return_value=ReadOnlyResult(columns=["id", "product_name"], rows=[{"id": 1, "product_name": "X"}], row_count=1)
     )
 
-    with patch("backend.text2sql.observability.kafka_emitter.kafka_producer") as mock_kafka, \
-         patch("backend.text2sql.observability.query_logger.db") as mock_db:
-        mock_kafka.publish_json = AsyncMock(return_value=True)
+    with patch("backend.text2sql.observability.query_logger.db") as mock_db:
         mock_db.execute = AsyncMock()
         orch = QueryOrchestrator(
             context_builder=mock_builder,

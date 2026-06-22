@@ -17,7 +17,7 @@ import pytest
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(_PROJECT_ROOT))
 
-from backend.text2sql.generation.config import (
+from tools.offline.generation.config import (
     GenerationTier,
     TIER_SPECS,
     CATEGORY_SPECS,
@@ -25,17 +25,17 @@ from backend.text2sql.generation.config import (
     ORDER_STATUS_DIST,
     CUSTOMER_TIERS,
 )
-from backend.text2sql.generation.rng import (
+from tools.offline.generation.rng import (
     make_rng, zipf_sample, weighted_choice, weighted_choice_batch, zipf_weights,
 )
-from backend.text2sql.generation.products import ProductGenerator
-from backend.text2sql.generation.customers import CustomerGenerator
-from backend.text2sql.generation.orders import ProductsView, OrderGenerator
-from backend.text2sql.generation.affinity import get_affinity, get_all_rules
-from backend.text2sql.generation.refunds import RefundGenerator
-from backend.text2sql.generation.aliases import AliasGenerator
-from backend.text2sql.generation.inventory import InventoryGenerator, _make_warehouses
-from backend.text2sql.generation.daily_agg import aggregate_daily_sales
+from tools.offline.generation.products import ProductGenerator
+from tools.offline.generation.customers import CustomerGenerator
+from tools.offline.generation.orders import ProductsView, OrderGenerator
+from tools.offline.generation.affinity import get_affinity, get_all_rules
+from tools.offline.generation.refunds import RefundGenerator
+from tools.offline.generation.aliases import AliasGenerator
+from tools.offline.generation.inventory import InventoryGenerator, _make_warehouses
+from tools.offline.generation.daily_agg import aggregate_daily_sales
 
 
 # ============= 基础:配置 =============

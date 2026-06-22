@@ -47,5 +47,7 @@ class DevGuideTool(BaseTool):
         return "错误: 未找到 DEV_STANDARDS.md 文件，请确保其位于项目根目录。"
 
 
-# 自动注册
-registry.register(DevGuideTool())
+# 仅 DEBUG/开发环境注册，生产环境不暴露内部工具
+import os
+if os.getenv("YUNXI_DEBUG", "").lower() in ("1", "true", "yes"):
+    registry.register(DevGuideTool())

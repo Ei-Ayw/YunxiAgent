@@ -1017,20 +1017,6 @@ class AgentOrchestrator:
                 # 批量失败时不阻塞 SSE 收尾,记录到 trace 便于排障
                 logger.exception(f"P0-1 batch flush 失败: {_bulk_err}")
 
-        # P3: 一次性把本轮所有 ToolExecEvent 推 Kafka
-        # 放在 [DONE] 之前,确保 SSE 收尾与事件投递都完成才退出
-        # 注意:registry_v2 已在模块顶部 (line 49) 导入,不要在本函数内 re-import,
-        # 否则 Python 会把 registry_v2 当作本函数局部变量,导致上方 run_tool 闭包
-        # 报 "free variable referenced before assignment in enclosing scope"。
-        try:
-            from backend.services.trace_aggregator import trace_aggregator
-            tool_events = registry_v2.drain_events()
-            if tool_events:
-                await trace_aggregator.publish_tool_events(tool_events)
-        except Exception as _e:
-            # P3 失败不阻塞 SSE 收尾,降级为 debug 日志
-            logger.debug(f"P3 publish_tool_events 失败(已吞): {_e}")
-
         # SSE 流结束标志
         yield "data: [DONE]\n\n"
 
@@ -1111,27 +1097,8 @@ class AgentOrchestrator:
                     logger.debug(f"会话 {session_id[:8]} 无压缩摘要，跳过归档")
                     return
 
-                # 优先走 Kafka
-                from backend.services.kafka_producer import kafka_producer
-                kafka_span = langfuse_span("agent.archive.kafka_publish", as_type="chain")
-                try:
-                    published = await kafka_producer.publish_archive(
-                        user_id=user_id,
-                        session_id=session_id,
-                        summary_text=row["summary_text"],
-                        topic=row.get("topic", ""),
-                    )
-                    kafka_span.set_metadata(archive_kafka_published=bool(published))
-                finally:
-                    kafka_span.end()
-
-                if published:
-                    archive_span.set_metadata(archive_path="kafka")
-                    logger.info(f"会话 {session_id[:8]} 归档消息已推 Kafka")
-                    return
-
-                # Fallback: Kafka 不可用时直调
-                es_span = langfuse_span("agent.archive.es_fallback", as_type="retriever")
+                # 直接异步归档到 ES
+                es_span = langfuse_span("agent.archive.es_index", as_type="retriever")
                 try:
                     chunks_indexed = await self.retriever.index_session_memory(
                         user_id=user_id,
@@ -1143,10 +1110,10 @@ class AgentOrchestrator:
                 finally:
                     es_span.end()
 
-                archive_span.set_metadata(archive_path="es_fallback")
+                archive_span.set_metadata(archive_path="es")
                 if chunks_indexed > 0:
                     logger.info(
-                        f"会话 {session_id[:8]} 已归档到历史记忆 (fallback 直调, {chunks_indexed} chunks)"
+                        f"会话 {session_id[:8]} 已归档到历史记忆 ({chunks_indexed} chunks)"
                     )
             finally:
                 archive_span.end()

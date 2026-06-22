@@ -117,13 +117,13 @@ fi
 # ============== 5. 数据生成 ==============
 
 echo "==> [5/9] 数据生成(DEV 档,30-45 分钟)"
-python scripts/run_generation.py --tier DEV 2>&1 | tail -20
+python tools/offline/run_generation.py --tier DEV 2>&1 | tail -20
 echo "  数据生成完成"
 
 # ============== 6. Graph 构建 ==============
 
 echo "==> [6/9] Graph 构建(DEV 档,5-10 分钟)"
-python scripts/build_graph.py --tier DEV --with-metrics --with-aliases 2>&1 | tail -20
+python tools/offline/build_graph.py --tier DEV --with-metrics --with-aliases 2>&1 | tail -20
 echo "  Graph 构建完成"
 
 # ============== 7. 跑 curl 测试问题 ==============
@@ -145,7 +145,7 @@ echo "  curl 测试完成"
 
 echo "==> [8/9] 跑评测(dryrun)"
 # 先生成评测集
-python scripts/generate_eval_set.py --tier DEV
+python tools/offline/generate_eval_set.py --tier DEV
 # 再跑评测
 python scripts/eval_t2sql_accuracy.py --dryrun --tier DEV
 echo "  评测完成"

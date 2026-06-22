@@ -1,6 +1,6 @@
 # YunxiAgent
 
-> Vue 3 + FastAPI 全栈 AI Agent，集成 Langfuse 可观测性、MCP 工具、语义化技能、三层记忆系统 + NL2SQL 数据查询 + Kafka 异步归档 + JWT 鉴权。
+> Vue 3 + FastAPI 全栈 AI Agent，集成 Langfuse 可观测性、MCP 工具、语义化技能、三层记忆系统 + NL2SQL 数据查询 + JWT 鉴权。
 
 **当前版本**: master @ 9c1280d · 后端 FastAPI (Python 3.9) · 前端 Vue 3 + Element Plus · LLM: MiniMax-M3
 
@@ -9,10 +9,10 @@
 - 🧠 **三层记忆** — PostgreSQL(持久化) + Redis(session cache / 限流 / 幂等) + Elasticsearch(历史记忆 BM25 + 向量)
 - 🔌 **MCP 工具** — 通过 `data/mcp.json` 配置 stdio 子进程，Agent 自动发现并调用
 - 📚 **语义化技能** — 把 `data/skills/<name>/SKILL.md` 装入系统提示词
-- 🗄️ **Text-to-SQL 数据查询** — 独立 `backend/text2sql/` 子系统(7 步链路 + Graph + 意图路由 + 3B 4-bit MLX + 11 规则校验 + 只读执行),ChatView 顶部 Tab 切换交互
+- 🗄️ **Text-to-SQL 数据查询** — 独立 `backend/text2sql/` 子系统(7 步链路 + 意图路由 + MiniMax API 生成 SQL + 11 规则校验 + 只读执行),ChatView 顶部 Tab 切换交互
 - 🛡 **生产中间件** — RequestId 注入、Idempotency 5min TTL、RateLimit 60 req/min、CircuitBreaker 30s open
 - 📊 **Langfuse 可观测性** — 全链路 trace + token + cost(配齐 4 个 env 才启用)
-- 📨 **Kafka 异步归档** — 对话写完异步落 ES，前端零等待
+- 📨 **异步归档** — 对话写完异步落 ES，前端零等待
 - 🔐 **JWT 鉴权** — HS256，`backend/api/dependencies.py:get_current_user` 注入
 - 🤖 **LLM: MiniMax-M3** — Anthropic SDK 兼容层 `/anthropic`，流式 SSE + 思维链，**FC 链路打通**(1M 上下文)
 - 📥 **嵌入仍走智谱** — `embedding-3`，2048 维，跟历史 ES schema 对齐
@@ -33,8 +33,8 @@
 
 ```bash
 docker compose up -d
-# 起: elasticsearch + redis(standalone) + postgres + kafka + kafka-ui
-# 端口: ES 9200 / Redis 16379 / PG 15432 / Kafka 9092 / Kafka-UI 18080
+# 起: elasticsearch + redis(standalone) + postgres
+# 端口: ES 9200 / Redis 16379 / PG 15432
 ```
 
 最小栈(只要 PG + Redis):
@@ -42,7 +42,7 @@ docker compose up -d
 docker compose up -d postgres redis
 ```
 
-Kafka-UI 入口: http://localhost:18080
+ES 管理入口: http://localhost:9200
 
 ### 2. 配 .env
 
@@ -104,12 +104,10 @@ flowchart LR
   Orchestrator --> T2SQL[Text-to-SQL 子系统<br/>backend/text2sql/]
   T2SQL --> Graph[Schema Graph<br/>混合召回 + 路径规划]
   T2SQL --> Intent[意图路由<br/>20 模板高频通道]
-  T2SQL --> MLX[3B 4-bit MLX 推理<br/>+ Mock fallback]
+  T2SQL --> LLMGen[MiniMax API<br/>SQL 生成]
   T2SQL --> Guard[SQL 安全 11 规则<br/>+ EXPLAIN 成本]
   T2SQL --> RO[只读执行<br/>SET READ ONLY]
   Embed[智谱 embedding-3] -->|2048 维| ES
-  Kafka[Kafka Archive Worker] -.->|异步归档| ES
-  KafkaUI[Kafka UI :18080] -.->|观察| Kafka
 ```
 
 ## 数据流(单轮对话)
@@ -118,10 +116,10 @@ flowchart LR
 2. FastAPI 中间件链:RequestId → Idempotency → RateLimit → CircuitBreaker
 3. 编排器从三层记忆拼上下文(系统提示词 + skill + 短期 session cache + 长期 ES 检索)
 4. MiniMax-M3 流式返回 → SSE 事件推前端(`text` / `trace` / `tool_result` / `status` / `metrics`)
-5. 若 LLM 决策需查询数据: 调 nl2sql 工具(系统提示词约束,不走 mcp__sqlite)→ 推断表 → Schema Graph → 合法 Join → MLX 生成 SQL → 11 规则 AST 校验 → 只读执行 → 客服回复;深层分析走 data_analysis 双 Agent(理解 + 洞察)
+5. 若 LLM 决策需查询数据: 调 nl2sql 工具 → 推断表 → Schema Graph → 合法 Join → MiniMax API 生成 SQL → 11 规则 AST 校验 → 只读执行 → 客服回复
 6. Langfuse 记录 trace + token + cost
 7. 写消息到 PG(session 行 + messages 行)
-8. Kafka 异步归档到 ES(`memory.archive` topic)
+8. 异步归档到 ES
 
 ---
 
@@ -232,8 +230,6 @@ yunxiAgent/
 │   │   ├── cache_service.py
 │   │   ├── tool_manager.py           # 工具注册中心
 │   │   ├── redis_factory.py          # Redis 客户端工厂
-│   │   └── kafka_producer.py         # 异步归档 producer
-│   ├── workers/                      # Kafka archive worker
 │   ├── models/                       # Pydantic schema
 │   └── main.py                       # FastAPI app + lifespan
 ├── frontend/                         # Vue 3 + Element Plus
@@ -247,7 +243,7 @@ yunxiAgent/
 │       ├── composables/
 │       └── router/
 ├── tests/
-│   ├── unit/                         # 6 个 (embedding / idempotency / kafka / memory / rate_limit / token)
+│   ├── unit/                         # 5 个 (embedding / idempotency / memory / rate_limit / token)
 │   ├── integration/test_api.py       # TestClient fixture
 │   ├── chaos/scenarios.md            # Chaos Mesh 演练清单
 │   └── load/                         # Locust 压测 + 基线报告
@@ -267,7 +263,7 @@ yunxiAgent/
 
 ## Text-to-SQL 子系统(`backend/text2sql/`,P6-P12 交付)
 
-7 步链路:实体识别 → Schema Graph 检索 → 合法 Join 规划 → SQL 生成(3B 4-bit MLX)→ SQL 安全校验(11 规则)→ EXPLAIN 成本检查 → 只读执行(`SET TRANSACTION READ ONLY`)→ 客服回复。**意图路由**(20 模板覆盖 20-40% 流量,≤500ms 跳过模型)+ 一次修复 + 降级链路。
+7 步链路:实体识别 → Schema Graph 检索 → 合法 Join 规划 → SQL 生成(MiniMax API)→ SQL 安全校验(11 规则)→ EXPLAIN 成本检查 → 只读执行(`SET TRANSACTION READ ONLY`)→ 客服回复。**意图路由**(20 模板覆盖 20-40% 流量,≤500ms 跳过模型)+ 一次修复 + 降级链路。
 
 | 子模块 | 路径 | 职责 |
 |--------|------|------|
@@ -275,13 +271,13 @@ yunxiAgent/
 | `generation/` | products/customers/orders/inventory/refunds/aliases/daily_agg/orchestrator/validator.py | 百万级数据生成器(4 档)+ 一致性校验 |
 | `graph/` | builder.py / metrics.py / aliases.py / exporter.py | 离线构建:信息抽取 + 52 业务指标 + 200-400 万别名 |
 | `retrieval/` | hybrid_retriever / expander / path_planner / mschema / context.py | 在线检索:混合召回 + 2 跳扩展 + Dijkstra/Steiner Tree + M-Schema |
-| `inference/` | mlx_backend.py / sql_extractor.py | 3B 4-bit MLX 推理(懒加载 + Mock fallback) |
+| `inference/` | mlx_backend.py / minimax_backend.py / sql_extractor.py | MiniMax API 推理 + MLX fallback |
 | `prompts/` | builder.py / feishot.py | Prompt Builder(M-Schema + 1-3 few-shot) |
 | `intent/` | router / templates / slots / render.py | 意图路由 + 20 模板签名 + 槽位提取 |
 | `guard/` | sqlglot_validator / explain_checker.py | SQL 安全 11 规则 + EXPLAIN 成本预检 |
 | `executors/` | readonly_executor.py | `SET TRANSACTION READ ONLY` + statement_timeout=800ms |
 | `validation/` | result_validator / response_renderer.py | 结果校验 + 客服模板 |
-| `observability/` | query_logger / metrics / kafka_emitter.py | query_log 落库 + Prometheus + SqlTraceEvent |
+| `observability/` | query_logger / metrics | query_log 落库 + Prometheus |
 | `orchestrator.py` | 顶层 | 10 状态机(RECEIVED→...→ANSWER_RENDERED)+ 一次修复 + 降级 |
 
 业务路由: `/api/v1/t2sql/{query, stream, feedback, health, metrics}` (5 端点,前缀 `/api/v1/t2sql`)。前端 Tab 嵌进 `ChatView`(顶部"对话"/"Text-to-SQL"切换)。
@@ -292,7 +288,7 @@ yunxiAgent/
 
 Text-to-SQL 子系统(P6-P12)已完整交付。P12 验收配套:
 
-- **E2E 集成测试**: `tests/e2e/test_t2sql_e2e.py` — 7 个 test,覆盖状态机全链路(模板/模型/一次修复/NEED_CLARIFICATION/SQL_REJECTED/query_log/Kafka)
+- **E2E 集成测试**: `tests/e2e/test_t2sql_e2e.py` — 覆盖状态机全链路(模板/模型/一次修复/NEED_CLARIFICATION/SQL_REJECTED/query_log)
 - **验收指标测试**: `tests/e2e/test_t2sql_acceptance.py` — 6 个 test,对照 entity 命中率/表召回/危险 SQL/P95 延迟/模板覆盖率
 - **准确率评测脚本**: `scripts/eval_t2sql_accuracy.py` — 支持 dryrun / 真 PG,输出 `data/reports/t2sql_accuracy_{ts}.json`
 - **Mac 跑通指南**: [`docs/text2sql/runbook.md`](docs/text2sql/runbook.md) — 12 章节,从 PG 初始化到故障排查
@@ -317,7 +313,6 @@ Text-to-SQL 子系统(P6-P12)已完整交付。P12 验收配套:
   - 四个都设置才启用 LLM 观测，任一缺失则 no-op
   - 默认 region: `https://jp.cloud.langfuse.com` (日本)
 - `ES_URL` (默认 `http://localhost:9200`)
-- `KAFKA_ENABLED` (`false` 时 producer 静默)
 - `DATA_DIR` (默认 `data/`)
 - `NL2SQL_SCHEMA_CACHE_TTL` (Schema Redis 缓存 TTL，默认 300s)
 - `NL2SQL_MAX_RESULT_ROWS` (查询结果行数上限，默认 1000)
@@ -353,7 +348,6 @@ Text-to-SQL 子系统(P6-P12)已完整交付。P12 验收配套:
 | 前端 404 | 检查 vite proxy (`frontend/vite.config.js`) 或 `VITE_API_BASE_URL` |
 | 中文乱码 | DB client_encoding；`.env` 加 `?client_encoding=utf8` |
 | MCP 工具没显示 | 检查 `data/mcp.json` 配置，日志看 `mcp_manager.initialize_all` |
-| Kafka 不归档 | `KAFKA_ENABLED=true` 且 Kafka 容器 healthy；Kafka-UI :18080 观察 |
 | Langfuse 无 trace | 检查 4 个 env 是否全设；启动日志会显示 `Langfuse 初始化完成` / `no-op` |
 | T2SQL 返回空结果 | 检查 Graph 日志(混合召回+路径规划);`scripts/build_graph.py` 是否跑过;`kg_node` / `business_metric` 表是否有数据 |
 | T2SQL 执行被拦截 | SQL 含 DML/DDL 关键词被黑名单拦截；只允许 SELECT/WITH 起始(11 规则见 `backend/text2sql/guard/`) |
@@ -420,8 +414,8 @@ make clean     # 清缓存 / venv / node_modules
 
 | 文档 | 说明 | 行数 |
 |------|------|------|
-| [`nosql方案.md`](nosql方案.md) | **主技术方案**(从 3210 行精炼到 642 行):Schema Graph + 意图路由 + 3B 4-bit MLX + 11 规则 SQL 校验 + `SET TRANSACTION READ ONLY`,面向项目团队阅读 | 642 |
-| [`调整.md`](调整.md) | **4 大调整方向源**:Text-to-SQL 模型 3B 4-bit / MLX-LM 推理 / Mac 统一内存分档 / 意图模板高频通道 | 16 |
+| [`docs/archive/nosql方案.md`](docs/archive/nosql方案.md) | **主技术方案**(已归档):Schema Graph + 意图路由 + 11 规则 SQL 校验 + `SET TRANSACTION READ ONLY` | 642 |
+| [`docs/archive/调整方向.md`](docs/archive/调整方向.md) | **调整方向**(已归档):Text-to-SQL 模型选型 / 推理方案 / 意图模板 | 16 |
 
 ### Text-to-SQL 子系统运行手册(`docs/text2sql/`)
 
