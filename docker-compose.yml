@@ -19,9 +19,7 @@ services:
   # Elasticsearch: 历史记忆库 (BM25 + 向量检索)
   # ================================================================
   elasticsearch:
-    build:
-      context: .
-      dockerfile: Dockerfile.es
+    image: elasticsearch:8.17.0
     container_name: yunxi-es
     environment:
       - node.name=yunxi-es
