@@ -23,8 +23,7 @@ P12: 评测脚本 — Text-to-SQL 准确率评测。
   - 危险 SQL 拦截率
   - P95 延迟(模板 / 模型)
 
-不重写 P4 的 scripts/eval_text2sql.py — P4 评测的是训练样本(flywheel_samples);
-本脚本评测的是 Text-to-SQL 业务侧端到端准确率,口径不同。
+本脚本评测的是 Text-to-SQL 业务侧端到端准确率。
 """
 from __future__ import annotations
 
@@ -263,9 +262,7 @@ async def run_eval(
             except Exception:
                 expected_row_count = None
 
-        with patch("backend.text2sql.observability.kafka_emitter.kafka_producer") as mock_kafka, \
-             patch("backend.text2sql.observability.query_logger.db") as mock_db:
-            mock_kafka.publish_json = AsyncMock(return_value=True)
+        with patch("backend.text2sql.observability.query_logger.db") as mock_db:
             mock_db.execute = AsyncMock()
             orch = QueryOrchestrator(
                 context_builder=mock_builder,

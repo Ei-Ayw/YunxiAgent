@@ -11,7 +11,7 @@
 import { ref } from 'vue'
 import { useUserStore } from '../../stores/userStore'
 import { useChatStore } from '../../stores/chatStore'
-import { clearAllSessions } from '../../api/agent'
+import { clearAllSessions, getSessionMessages, listSessions } from '../../api/agent'
 import { Plus, User, Setting, FolderDelete, Download, Cpu, Monitor } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import SkillMarket from './SkillMarket.vue'
@@ -88,6 +88,38 @@ const handleSaveConfig = async () => {
     ElMessage.success('模型配置已保存')
   } catch (error) {
     ElMessage.error(`模型配置保存失败: ${error.message || error}`)
+  }
+}
+
+const handleExportData = async () => {
+  try {
+    const sessions = await listSessions()
+    const sessionPayload = await Promise.all(
+      (sessions || []).map(async (session) => ({
+        ...session,
+        messages: await getSessionMessages(session.id),
+      }))
+    )
+    const payload = {
+      exported_at: new Date().toISOString(),
+      user: userStore.currentUser,
+      sessions: sessionPayload,
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    })
+    const downloadUrl = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+    anchor.href = downloadUrl
+    anchor.download = `yunxi-backup-${stamp}.json`
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    URL.revokeObjectURL(downloadUrl)
+    ElMessage.success(`已导出 ${sessionPayload.length} 个会话`)
+  } catch (error) {
+    ElMessage.error(`导出失败: ${error.message || error}`)
   }
 }
 
@@ -180,7 +212,7 @@ const handleClearData = () => {
           <section class="settings-section danger-zone">
             <h3 class="section-title">数据管理</h3>
             <div class="action-buttons">
-              <el-button :icon="Download" plain class="action-btn">导出 JSON 备份</el-button>
+              <el-button :icon="Download" plain class="action-btn" @click="handleExportData">导出 JSON 备份</el-button>
               <el-button :icon="FolderDelete" type="danger" plain class="action-btn" @click="handleClearData">
                 清空所有会话
               </el-button>

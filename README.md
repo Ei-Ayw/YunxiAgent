@@ -223,7 +223,7 @@ yunxiAgent/
 │   │   ├── mcp/                      # MCP client + manager
 │   │   ├── tools/                    # 11 个内置 Agent 工具 (registry_v2 / search / memory / rag / skill / system / dev / circuit_breaker / retry / execution_record / search_providers)
 │   │   ├── text2sql/                 # Text-to-SQL 子系统(P6-P12 交付) — 见下文"NL2SQL 子系统"
-│   │   ├── sql_executor.py           # 安全只读 SQL 执行器(DML/DDL 黑名单)
+
 │   │   ├── agent_orchestrator.py     # ReAct 主循环
 │   │   ├── skill_manager.py
 │   │   ├── embedding_service.py      # L1+L2 混合缓存 (走智谱)
@@ -271,7 +271,7 @@ yunxiAgent/
 | `generation/` | products/customers/orders/inventory/refunds/aliases/daily_agg/orchestrator/validator.py | 百万级数据生成器(4 档)+ 一致性校验 |
 | `graph/` | builder.py / metrics.py / aliases.py / exporter.py | 离线构建:信息抽取 + 52 业务指标 + 200-400 万别名 |
 | `retrieval/` | hybrid_retriever / expander / path_planner / mschema / context.py | 在线检索:混合召回 + 2 跳扩展 + Dijkstra/Steiner Tree + M-Schema |
-| `inference/` | mlx_backend.py / minimax_backend.py / sql_extractor.py | MiniMax API 推理 + MLX fallback |
+| `inference/` | minimax_backend.py / sql_extractor.py | MiniMax API 推理 |
 | `prompts/` | builder.py / feishot.py | Prompt Builder(M-Schema + 1-3 few-shot) |
 | `intent/` | router / templates / slots / render.py | 意图路由 + 20 模板签名 + 槽位提取 |
 | `guard/` | sqlglot_validator / explain_checker.py | SQL 安全 11 规则 + EXPLAIN 成本预检 |

@@ -4,6 +4,7 @@ import { useChatStore } from '../../stores/chatStore'
 import { useUserStore } from '../../stores/userStore'
 import UserSwitcher from './UserSwitcher.vue'
 import SettingsDrawer from './SettingsDrawer.vue'
+import { Setting } from '@element-plus/icons-vue'
 
 const chatStore = useChatStore()
 const userStore = useUserStore()
@@ -82,6 +83,10 @@ const handleKeyActivate = (e, id) => {
     handleSwitch(id)
   }
 }
+
+const handleOpenSettings = () => {
+  userStore.toggleSettings()
+}
 </script>
 
 <template>
@@ -132,6 +137,14 @@ const handleKeyActivate = (e, id) => {
     <!-- Footer -->
     <div class="sidebar-footer">
       <UserSwitcher />
+      <button
+        class="settings-btn"
+        type="button"
+        aria-label="打开个人中心"
+        @click="handleOpenSettings"
+      >
+        <el-icon><Setting /></el-icon>
+      </button>
     </div>
 
     <SettingsDrawer />
@@ -316,5 +329,31 @@ const handleKeyActivate = (e, id) => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.settings-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.18s ease;
+}
+
+.settings-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-light);
+}
+
+.settings-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 </style>

@@ -206,6 +206,27 @@ _client = None
 _release: str = ""
 
 
+def _resolve_sample_rate() -> float:
+    """统一解析 Langfuse 采样率，支持 env 覆盖 settings。"""
+    raw = os.getenv("LANGFUSE_SAMPLE_RATE")
+    if raw in (None, ""):
+        configured = settings.LANGFUSE_SAMPLE_RATE
+        return 1.0 if configured is None else float(configured)
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        logger.warning(f"LANGFUSE_SAMPLE_RATE 非法: {raw!r}，回退到 1.0")
+        return 1.0
+
+
+def _langfuse_configured() -> bool:
+    return bool(
+        settings.LANGFUSE_PUBLIC_KEY
+        and settings.LANGFUSE_SECRET_KEY
+        and settings.LANGFUSE_HOST
+    )
+
+
 def _resolve_release() -> str:
     """
     P3-BBBB3: 不再 fork git 子进程。
@@ -231,9 +252,16 @@ def _resolve_release() -> str:
 
 def init_langfuse() -> None:
     global _ENABLED, _client, _release
-    if not (settings.LANGFUSE_PUBLIC_KEY and settings.LANGFUSE_SECRET_KEY and settings.LANGFUSE_HOST):
+    if not _langfuse_configured():
         logger.info("Langfuse 未配置 (LANGFUSE_* 缺失),进入 no-op 模式")
         _ENABLED = False
+        _client = None
+        return
+    sample_rate = _resolve_sample_rate()
+    if sample_rate <= 0.0:
+        logger.info("Langfuse 已显式禁用 (LANGFUSE_SAMPLE_RATE<=0),进入 no-op 模式")
+        _ENABLED = False
+        _client = None
         return
     try:
         from langfuse import Langfuse
@@ -250,7 +278,6 @@ def init_langfuse() -> None:
         if _release:
             kwargs["release"] = _release
         # 采样率
-        sample_rate = float(os.getenv("LANGFUSE_SAMPLE_RATE", settings.LANGFUSE_SAMPLE_RATE) or 1.0)
         if 0.0 < sample_rate < 1.0:
             kwargs["sample_rate"] = sample_rate
         # PII 脱敏
@@ -271,6 +298,7 @@ def init_langfuse() -> None:
     except Exception as e:
         logger.warning(f"Langfuse 初始化失败: {e},降级 no-op")
         _ENABLED = False
+        _client = None
 
 
 # 异步 flush 用的执行器(避免主线程被 SDK 阻塞)
@@ -308,11 +336,7 @@ def get_release() -> str:
 # ---------------------------------------------------------------------------
 # observe 装饰器（import 时基于 env 决定真假）
 # ---------------------------------------------------------------------------
-_RAW_KEYS_PRESENT = bool(
-    os.getenv("LANGFUSE_PUBLIC_KEY")
-    and os.getenv("LANGFUSE_SECRET_KEY")
-    and os.getenv("LANGFUSE_HOST")
-)
+_RAW_KEYS_PRESENT = _langfuse_configured() and _resolve_sample_rate() > 0.0
 
 
 def _noop_observe(name=None, **kwargs):

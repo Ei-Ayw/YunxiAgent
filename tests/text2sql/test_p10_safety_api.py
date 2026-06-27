@@ -173,15 +173,54 @@ class TestExplainChecker:
 
 
 class TestReadOnlyExecutor:
-    def test_09_set_local_injection(self):
-        """验证 _wrap_with_safety 含 SET LOCAL + SET TRANSACTION READ ONLY。"""
+    @pytest.mark.asyncio
+    async def test_09_set_local_injection(self):
+        """验证只读事务会先执行 SET LOCAL + SET TRANSACTION READ ONLY。"""
         ex = ReadOnlyExecutor()
-        wrapped = ex._wrap_with_safety("SELECT 1 FROM product")
-        assert "SET LOCAL statement_timeout" in wrapped
-        assert "SET LOCAL lock_timeout" in wrapped
-        assert "SET LOCAL idle_in_transaction_session_timeout" in wrapped
-        assert "SET TRANSACTION READ ONLY" in wrapped
-        assert "SELECT 1 FROM product" in wrapped
+
+        class _FakeAsyncCtx:
+            def __init__(self, return_value: Any) -> None:
+                self._rv = return_value
+
+            async def __aenter__(self) -> Any:
+                return self._rv
+
+            async def __aexit__(self, *args: Any) -> None:
+                return None
+
+        result_proxy = MagicMock()
+        result_proxy.mappings = MagicMock(return_value=[{"ok": 1}])
+
+        executed_sql: List[str] = []
+
+        async def _record_execute(stmt: Any, params: Optional[Dict[str, Any]] = None):
+            executed_sql.append(str(stmt))
+            return result_proxy
+
+        mock_session = MagicMock()
+        mock_session.execute = AsyncMock(side_effect=_record_execute)
+        mock_session.begin = MagicMock(return_value=_FakeAsyncCtx(None))
+
+        class _FactoryMock:
+            def __call__(self) -> _FakeAsyncCtx:
+                return _FakeAsyncCtx(mock_session)
+
+        import sys
+
+        exec_mod = sys.modules["backend.text2sql.executors.readonly_executor"]
+        with patch.object(exec_mod, "db") as mock_db:
+            mock_db.session_factory = _FactoryMock()
+            rows = await ex._run_in_readonly_tx("SELECT 1 FROM product")
+
+        assert rows == [{"ok": 1}]
+        assert any("SET LOCAL statement_timeout" in sql for sql in executed_sql)
+        assert any("SET LOCAL lock_timeout" in sql for sql in executed_sql)
+        assert any(
+            "SET LOCAL idle_in_transaction_session_timeout" in sql
+            for sql in executed_sql
+        )
+        assert any("SET TRANSACTION READ ONLY" in sql for sql in executed_sql)
+        assert any("SELECT 1 FROM product" in sql for sql in executed_sql)
 
     @pytest.mark.asyncio
     async def test_10_max_columns_enforced(self):

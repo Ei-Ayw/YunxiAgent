@@ -143,13 +143,18 @@ class AgentOrchestrator:
                 _trace_name,
                 input={"prompt": prompt},  # 用户问题显示在顶层 trace input
                 session_id=session_id,
-                as_type="agent",  # 触发 Langfuse Agent Graphs 视图
+                # 生产回归: Langfuse agent 观察类型在流式 SSE 下会触发
+                # LangfuseAgent 序列化异常与跨 Context detach 错误。
+                # 这里降级为 chain,优先保证 trace 稳定落库而不是 Agent Graphs 视图。
+                as_type="chain",
                 tags=["feature:chat", f"model:{model}"],
                 metadata={
                     "session.id": session_id[:8],
                     "llm.model": model,
                     "prompt.length": len(prompt),
                 },
+                # 同一 session 的多轮请求必须使用不同 seed,否则 trace_id 会被错误复用。
+                trace_seed=f"{session_id}:{uuid.uuid4().hex}",
             ) as trace:
                 # 第一时间把 trace_id 通过 SSE 推给前端,前端可以展示"在 Langfuse 中查看"链接
                 tid = get_current_trace_id()
@@ -171,9 +176,11 @@ class AgentOrchestrator:
                 # P0-LF: 在 with 块退出前主动 flush,把 trace 同步推上云端。
                 # 否则 SDK 默认 batch flush 可能 5-15s 才推一次,前端收到 [DONE]
                 # 立刻点 Langfuse 链接会 404 (trace not found) — 用户报告的"无效链接"。
-                # asyncio.to_thread 避免阻塞 event loop (flush 是 sync,走后台线程池)
+                # flush_langfuse 内部已经走独立线程池,这里直接同步调用即可。
+                # 避免 asyncio.to_thread 在 StreamingResponse 取消路径上再引入
+                # 一层跨 Context 切换,导致 CancelledError / detach 噪音。
                 try:
-                    await asyncio.to_thread(flush_langfuse)
+                    flush_langfuse()
                 except Exception as _flush_err:
                     logger.debug(f"SSE 结束前 flush Langfuse 失败(已吞): {_flush_err}")
         finally:

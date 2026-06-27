@@ -125,6 +125,7 @@ async def chat_stream(
         # 与 generator 同步,finally 块负责 reset
         from backend.api.middleware import user_id_ctx
         ctx_token = user_id_ctx.set(current_user.id)
+        chat_gen = None
         try:
             chat_gen = orchestrator.handle_chat_stream(
                 session_id=payload.session_id,
@@ -179,6 +180,11 @@ async def chat_stream(
             finally:
                 if pending_next is not None and not pending_next.done():
                     pending_next.cancel()
+                if chat_gen is not None:
+                    try:
+                        await chat_gen.aclose()
+                    except Exception as close_err:
+                        logger.debug(f"关闭 chat_gen 失败(已吞): {close_err}")
         finally:
             # P1-修复: 与 ctx.set 配对 reset,防止内存泄漏 / 跨请求污染
             user_id_ctx.reset(ctx_token)

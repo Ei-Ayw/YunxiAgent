@@ -1,4 +1,5 @@
 import pytest
+import time
 from unittest.mock import MagicMock, patch, AsyncMock
 from backend.services.embedding_service import EmbeddingService
 
@@ -39,4 +40,28 @@ async def test_embed_batch():
         mock_zhipu.return_value.embeddings.create.reset_mock()
         results2 = await service.embed_batch_async(["t1", "t2"])
         assert results2 == [[0.3, 0.4], [0.5, 0.6]]
+        mock_zhipu.return_value.embeddings.create.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_embed_text_skips_when_quota_circuit_open():
+    with patch("backend.services.embedding_service.ZhipuAI") as mock_zhipu:
+        service = EmbeddingService(api_key="fake")
+        service._quota_disabled_until = time.monotonic() + 60
+
+        emb = await service.embed_text_async("hello")
+
+        assert emb is None
+        mock_zhipu.return_value.embeddings.create.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_embed_batch_skips_when_quota_circuit_open():
+    with patch("backend.services.embedding_service.ZhipuAI") as mock_zhipu:
+        service = EmbeddingService(api_key="fake")
+        service._quota_disabled_until = time.monotonic() + 60
+
+        results = await service.embed_batch_async(["t1", "t2"])
+
+        assert results == [None, None]
         mock_zhipu.return_value.embeddings.create.assert_not_called()

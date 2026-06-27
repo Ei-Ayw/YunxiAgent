@@ -32,6 +32,8 @@ class EmbeddingService:
 
     # L1 本地缓存上限 (LRU)
     L1_CACHE_MAXSIZE = 10000
+    # 外部 Embedding 配额耗尽后，本地短暂熔断，避免每轮都等待 429 降级
+    QUOTA_COOLDOWN_SEC = 300
 
     def __init__(self, api_key: str = None, model: str = None):
         self.api_key = api_key or settings.ZHIPU_API_KEY
@@ -46,6 +48,7 @@ class EmbeddingService:
         self._inflight_gate: dict[str, asyncio.Lock] = {}
         self._gate_meta_lock = asyncio.Lock()
         self._semaphore = asyncio.Semaphore(10) # 批量模式下可以放宽一点
+        self._quota_disabled_until = 0.0
 
         logger.info(f"向量化服务已启用 L1+L2 混合缓存 (L1 LRU maxsize={self.L1_CACHE_MAXSIZE}) + In-flight 请求合并")
 
@@ -69,9 +72,20 @@ class EmbeddingService:
             # 弹出最久未使用
             self._l1_cache.popitem(last=False)
 
+    def _quota_circuit_open(self) -> bool:
+        return time.monotonic() < self._quota_disabled_until
+
+    def _trip_quota_circuit(self, reason: str) -> None:
+        self._quota_disabled_until = time.monotonic() + self.QUOTA_COOLDOWN_SEC
+        logger.warning(
+            f"Embedding 配额熔断已开启 {self.QUOTA_COOLDOWN_SEC}s: {reason}"
+        )
+
     async def embed_text_async(self, text: str, retries: int = 3) -> Optional[List[float]]:
         """[异步] 将单段文本转化为向量。支持并发合并与多级缓存。"""
         if not text or not text.strip(): return None
+        if self._quota_circuit_open():
+            return None
 
         text_hash = self._text_hash(text)
 
@@ -123,6 +137,8 @@ class EmbeddingService:
     async def embed_batch_async(self, texts: List[str]) -> List[Optional[List[float]]]:
         """[异步] 批量向量化实现：去重 + 混合缓存 + 智谱 Batch API"""
         if not texts: return []
+        if self._quota_circuit_open():
+            return [None] * len(texts)
 
         # 1. 预处理：计算 Hash 并去重
         text_hashes = [self._text_hash(t) for t in texts]
@@ -211,6 +227,7 @@ class EmbeddingService:
                         resp = await asyncio.to_thread(_call_batch)
                         total_s = time.perf_counter() - start_ts
                     except APIReachLimitError as e:
+                        self._trip_quota_circuit(str(e))
                         emb_batch.set_level(level="WARNING", status_message=f"reach limit: {e}")
                         logger.warning(f"Embedding 批量调用降级: {e}")
                         resp = None
@@ -267,6 +284,7 @@ class EmbeddingService:
                         response = await asyncio.to_thread(_call)
                         total_s = time.perf_counter() - start_ts
                     except APIReachLimitError as e:
+                        self._trip_quota_circuit(str(e))
                         emb_span.set_level(level="WARNING", status_message=f"reach limit: {e}")
                         emb_span.end()
                         logger.warning(f"Embedding 调用降级: {e}")
@@ -305,6 +323,7 @@ class EmbeddingService:
                         return vec
                     emb_span.end()
                 except APIReachLimitError as e:
+                    self._trip_quota_circuit(str(e))
                     logger.warning(f"Embedding 调用降级: {e}")
                     return None
                 except Exception as e:

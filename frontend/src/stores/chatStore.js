@@ -464,29 +464,34 @@ export const useChatStore = defineStore('chat', {
       this.currentTraceId = ''
       this.currentRating = null
 
-      let assistantIndex = -1
       let assistantClientId = null
+      const findAssistantIndex = (messages = this.sessions[sessionId] || []) => {
+        if (!assistantClientId) return -1
+        return messages.findIndex((msg) => msg?.client_id === assistantClientId || msg?.id === assistantClientId)
+      }
       const ensureAssistantPlaceholder = () => {
-        if (assistantIndex === -1) {
+        const existingIndex = findAssistantIndex()
+        if (existingIndex !== -1) return existingIndex
+        if (!assistantClientId) {
           // P0-9: 占位 id 也用 UUID
           assistantClientId = generateClientId()
-          const newSessions = [...this.sessions[sessionId]]
-          newSessions.push(withUiKey({
-            id: assistantClientId,
-            client_id: assistantClientId,
-            role: 'assistant',
-            content: '',
-          }))
-          this.sessions = { ...this.sessions, [sessionId]: newSessions }
-          assistantIndex = newSessions.length - 1
         }
+        const newSessions = [...this.sessions[sessionId]]
+        newSessions.push(withUiKey({
+          id: assistantClientId,
+          client_id: assistantClientId,
+          role: 'assistant',
+          content: '',
+        }))
+        this.sessions = { ...this.sessions, [sessionId]: newSessions }
+        return newSessions.length - 1
       }
 
       // P0-F5: AbortController 已在函数顶部创建,直接复用
       try {
         await fetchAgentStream(sessionId, trimmedPrompt, (type, data) => {
           if (type === 'text') {
-            ensureAssistantPlaceholder()
+            const assistantIndex = ensureAssistantPlaceholder()
             this.executionStatus = ''
             const newSessions = [...this.sessions[sessionId]]
             newSessions[assistantIndex] = {
@@ -522,7 +527,7 @@ export const useChatStore = defineStore('chat', {
           }
           else if (type === 'langfuse') {
             // P0-H: 收到 langfuse 事件时确保 assistant 占位存在(保证后续 text 可直接 append)
-            ensureAssistantPlaceholder()
+            const assistantIndex = ensureAssistantPlaceholder()
             // 把本轮 trace_id 写回 assistant message,反馈时使用
             this.currentTraceId = data.trace_id || ''
             if (assistantIndex !== -1) {
@@ -550,6 +555,7 @@ export const useChatStore = defineStore('chat', {
           this.currentAbortController = null
         }
 
+        const assistantIndex = findAssistantIndex(this.sessions[sessionId] || [])
         if (assistantIndex !== -1) {
           const assistantMsg = this.sessions[sessionId][assistantIndex]
           if (assistantMsg && !assistantMsg.content?.trim()) {
@@ -561,7 +567,7 @@ export const useChatStore = defineStore('chat', {
         }
 
         // 刷新列表（更新 updated_at 字样）
-        await this.loadSessionList()
+        await this.refreshSessionList()
       }
     },
 
@@ -628,7 +634,7 @@ export const useChatStore = defineStore('chat', {
         this.currentSessionId = sessionId
         persistCurrentSessionId(sessionId)
         this.sessions = { ...this.sessions, [sessionId]: [] }
-        await this.loadSessionList()
+        await this.refreshSessionList()
       } catch (error) {
         // P0-修复: 后端失败(401 / 离线)时也保证 currentSessionId 不为 null。
         // 用客户端 UUID 作为离线会话占位,后续流式消息能正常 push,UI 不会崩。

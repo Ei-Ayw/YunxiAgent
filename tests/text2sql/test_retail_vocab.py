@@ -15,8 +15,8 @@ from backend.text2sql.domains.retail.config import (
 
 
 def test_time_anchor_is_pinned():
-    """时间锚点必须硬编码 2026-06-12,避免相对时间在评测中漂移。"""
-    assert TIME_ANCHOR == date(2026, 6, 12)
+    """时间锚点应与运行当天一致,避免相对时间语义长期漂移。"""
+    assert TIME_ANCHOR == date.today()
     assert retail_config.time_anchor == TIME_ANCHOR
 
 

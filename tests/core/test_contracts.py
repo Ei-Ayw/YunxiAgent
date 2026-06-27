@@ -1,6 +1,5 @@
 from backend.core.contracts import (
-    ToolExecEvent, SqlTraceEvent, ArchiveEvent, FeedbackEvent,
-    SqlVerdict, FlywheelSample,
+    ToolExecEvent, SqlTraceEvent, SqlVerdict,
 )
 
 
@@ -22,8 +21,9 @@ def test_sql_trace_event_has_verdict_field():
     assert e.verdict == "correct"
 
 
-def test_feedback_event_rating_in_allowlist():
+def test_sql_verdict_confidence_bounds():
+    """SqlVerdict confidence 必须在 [0, 1] 范围。"""
     from pydantic import ValidationError
     import pytest
     with pytest.raises(ValidationError):
-        FeedbackEvent(trace_id="t1", rating="bogus", user_id="u1", message_id="m1")
+        SqlVerdict(trace_id="t1", verdict="correct", confidence=1.5)

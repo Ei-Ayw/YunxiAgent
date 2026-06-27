@@ -177,23 +177,6 @@ class Database:
             """CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages (session_id, id DESC)""",
             # P0-5: 加速 list_sessions (WHERE user_id=? ORDER BY updated_at DESC)
             """CREATE INDEX IF NOT EXISTS idx_sessions_user_updated ON sessions (user_id, updated_at DESC)""",
-            # P4 Flywheel: 训练样本表(SFT/DPO/RLVR 共享),uq_flywheel_trace 保证幂等
-            """CREATE TABLE IF NOT EXISTS flywheel_samples (
-                id SERIAL PRIMARY KEY,
-                task TEXT NOT NULL,
-                nl TEXT NOT NULL,
-                schema_json JSONB,
-                sql TEXT,
-                preferred_sql TEXT,
-                rejected_sql TEXT,
-                reward REAL,
-                source TEXT,
-                trace_id TEXT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                CONSTRAINT uq_flywheel_trace UNIQUE (trace_id)
-            )""",
-            """CREATE INDEX IF NOT EXISTS idx_flywheel_task ON flywheel_samples (task)""",
-            """CREATE INDEX IF NOT EXISTS idx_flywheel_created ON flywheel_samples (created_at DESC)""",
         ]
         
         async with self.engine.begin() as conn:

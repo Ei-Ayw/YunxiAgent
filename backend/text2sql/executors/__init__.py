@@ -5,7 +5,7 @@ P10: Executors — 只读执行器。
 - ReadOnlyResult   : 执行结果(Pydantic v2)
 - ReadOnlyExecutionError : 异常(error_type 字段)
 
-包装 backend.services.sql_executor,不重写。
+自包含,不依赖外部 sql_executor。
 """
 from __future__ import annotations
 
